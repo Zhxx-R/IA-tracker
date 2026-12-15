@@ -1,0 +1,31 @@
+<launch>
+    
+    <!-- Author: YueLin -->
+
+    <arg name="target/radius" default="0.25" />
+    <arg name="tracker/width" default="0.40" />
+    <arg name="tracker/length" default="1.00" />
+    <arg name="tracker/height" default="1.00" />
+    <arg name="tracker/wheelbase" default="0.65" />
+    <rosparam command="load" ns="simulator" 
+              file="$(find simulator)/configs/simulator.yaml" />
+
+    <!-- Robot model -->
+    <include file="$(find simulator)/launch/robot.launch">
+        <arg name="target/radius" value="$(arg target/radius)" />
+        <arg name="tracker/height" value="$(arg tracker/height)" />
+    </include>
+
+    <!-- Run simulator -->
+    <node name="simulator" pkg="simulator" type="simulator" output="screen">
+        <param name="target/radius" value="$(arg target/radius)" />
+        <param name="tracker/width" value="$(arg tracker/width)" />
+        <param name="tracker/length" value="$(arg tracker/length)" />
+        <param name="tracker/height" value="$(arg tracker/height)" />
+    </node>
+
+    <!-- Rviz -->
+    <node name="rviz" pkg="rviz" type="rviz"
+          args="-d $(find simulator)/configs/simulation.rviz" />
+
+</launch>

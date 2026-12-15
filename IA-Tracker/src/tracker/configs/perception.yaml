@@ -1,0 +1,16 @@
+world: "world"
+
+fps: 10
+
+YOLO: 
+    threshold: 0.45
+
+camera:
+    fps: 30
+    width: 640
+    height: 480
+    min_depth: 0.105
+    offset:
+        x: 0.15
+        y: 0.00
+        z: 0.35

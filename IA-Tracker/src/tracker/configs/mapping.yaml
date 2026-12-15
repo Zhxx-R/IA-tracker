@@ -1,0 +1,11 @@
+world: "world"
+    
+mapping:
+    resolution: 0.05
+
+    probabilities:
+        free: 0.3
+        occupied: 0.9
+    
+    target:
+        radius: 0.4

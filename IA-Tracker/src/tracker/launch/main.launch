@@ -1,0 +1,27 @@
+<!-- @author: YueLin -->
+
+<launch>
+
+    <arg name="real_world" default="true" />
+
+    <rosparam file="$(find ia_tracker)/configs/mapping.yaml" ns="mapping" command="load" />
+    <rosparam file="$(find ia_tracker)/configs/tracking.yaml" ns="planning" command="load" />
+    <rosparam file="$(find ia_tracker)/configs/prediction.yaml" ns="prediction" command="load" />
+
+    <group if="$(arg real_world)">
+        <arg name="YOLO" default="$(find ia_tracker)/models/YOLOv11n-Pose.trt" />
+        <arg name="IntentNet" default="$(find ia_tracker)/models/IntentNet.trt" />
+        
+        <rosparam file="$(find ia_tracker)/configs/perception.yaml" ns="perception" command="load" />
+        
+        <node name="perception" pkg="ia_tracker" type="perception" output="screen">
+            <param name="YOLO/path" value="$(arg YOLO)" type="string" />
+            <param name="IntentNet/path" value="$(arg IntentNet)" type="string" />
+        </node>
+    </group>
+
+    <node name="mapping" pkg="ia_tracker" type="mapping" output="screen" />
+    <node name="tracking" pkg="ia_tracker" type="tracking" output="screen" />
+    <node name="prediction" pkg="ia_tracker" type="prediction" output="screen" />
+
+</launch>

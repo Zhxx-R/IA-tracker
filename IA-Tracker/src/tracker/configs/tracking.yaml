@@ -1,0 +1,41 @@
+world: "world"
+
+car:
+    fov: 90.0
+
+    vel: 1.5
+    acc: 3.0
+    psi: 33.0
+    omega: 45.0
+
+    width: 0.8
+    length: 1.0
+    wheelbase: 0.65
+
+astar:
+    angles: 32
+    samples: 3
+    epsilon: 1.0
+
+mpc:
+    n: 6
+    dt: 0.2
+    td: 2.5
+    kappa: 4
+    lambda:
+        angle: 500.0
+        distance: 50.0
+        occlusion: 10.0
+        smoothness: 0.3
+        penalty: 1000000.0
+
+lbfgs:
+    eps: 0.000001
+    past: 3
+    steps: 100000000000000000000.0
+    delta: 0.000001
+    wolfe: 0.9
+    armijo: 0.0001
+    memory: 8
+    epsilon: 0.00001
+    iters: 64

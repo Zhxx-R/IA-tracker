@@ -1,0 +1,22 @@
+<?xml version="1.0" ?>
+
+<!-- Author: YueLin -->
+
+<robot name="differential" xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+    <xacro:property name="size" value="$(arg radius)" />
+
+    <link name="$(arg name)">
+        <visual>
+            <origin xyz="0 0 0" rpy="0 0 1.5707963267948966" />
+            <geometry>
+                <mesh filename="package://simulator/meshes/target.stl" 
+                      scale="${size * 0.025} ${size * 0.025} ${size * 0.025}" />
+            </geometry>
+            <material name="white">
+                <color rgba="0.91 0.90 0.88 1" />
+            </material>
+        </visual>
+    </link>
+
+</robot>

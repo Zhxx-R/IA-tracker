@@ -1,0 +1,24 @@
+<launch>
+
+    <!-- Author: YueLin -->
+    
+    <arg name="target/radius" />
+    <arg name="tracker/width" />
+    <arg name="tracker/length" />
+    <arg name="tracker/height" />
+    
+    <group ns="target">
+        <param name="robot_description"
+               command="$(find xacro)/xacro 
+                $(find simulator)/urdf/target.xacro
+                radius:=$(arg target/radius) name:=target" />
+    </group>
+
+    <group ns="tracker">
+        <param name="robot_description"
+               command="$(find xacro)/xacro 
+                $(find simulator)/urdf/car.xacro
+                name:=tracker height:=$(arg tracker/height)" />
+    </group>
+
+</launch>
