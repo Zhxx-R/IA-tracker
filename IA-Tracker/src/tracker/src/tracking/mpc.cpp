@@ -330,7 +330,8 @@ namespace ia
             /* Gradient of angle cost */
             distance *= distance; 
             gradients.col(i) += weight * lambda[Angle] * Eigen::Vector3d(
-                diff.y() / distance, -diff.x() / distance, 1
+                // diff.y() / distance, -diff.x() / distance, 1 change
+                -diff.y() / distance, diff.x() / distance, 1
             ) * std::sin(a);
 
             /* Occlusion cost and its gradient */

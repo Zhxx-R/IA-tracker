@@ -63,7 +63,8 @@ namespace ia
                 return {
                     dt * cos * cmd.x() + pose.x(),
                     dt * sin * cmd.x() + pose.y(),
-                    angle(dt * std::tan(cmd.y()) / wb + pose.z())
+                    // angle(dt * std::tan(cmd.y()) / wb + pose.z()) change
+                    angle(dt * cmd.x() * std::tan(cmd.y()) / wb + pose.z())
                 };
             }
 
