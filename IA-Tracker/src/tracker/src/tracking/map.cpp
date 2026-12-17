@@ -84,6 +84,9 @@ namespace ia
                       + y2 * (esdf.at<float>(p21) - esdf.at<float>(p11));
             grad->y() = x1 * (esdf.at<float>(p22) - esdf.at<float>(p21))
                       + x2 * (esdf.at<float>(p12) - esdf.at<float>(p11));
+
+            //change: add esdf gradient about resolution
+            *grad /= scale();
         }
 
         /* Calculate ESDF value */

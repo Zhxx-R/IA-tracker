@@ -401,7 +401,8 @@ namespace ia
 
         /* Kinematic constraints */
         Eigen::Matrix2Xd diff = cmd.cwiseAbs2().colwise() - limit2.head(2);
-        for(int i = 1; i < n; i++)
+        //change before: <n
+        for(int i = 1; i <= n; i++)
             for(int c = 0; c < 2; c++)
                 if(diff(c, i) > 0)
                 {
