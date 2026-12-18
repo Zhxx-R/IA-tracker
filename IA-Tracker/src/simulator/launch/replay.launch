@@ -1,0 +1,27 @@
+<launch>
+    <arg name="mode" />
+    <arg name="input" />
+    <arg name="trace" />
+    <arg name="seed" default="2027" />
+    <include file="$(find ia_tracker)/launch/main.launch">
+        <arg name="real_world" value="false" />
+        <arg name="corner_mode" value="$(arg mode)" />
+    </include>
+    <arg name="braking" default="true" />
+    <param name="/planning/rollout/braking" type="bool" value="$(arg braking)" />
+    <arg name="angle" default="100" />
+    <arg name="reserve" default="50" />
+    <arg name="range" default="18" />
+    <param name="/planning/rollout/angle" type="double" value="$(arg angle)" />
+    <param name="/planning/rollout/reserve" type="double" value="$(arg reserve)" />
+    <param name="/planning/rollout/range" type="double" value="$(arg range)" />
+    <rosparam command="load" ns="simulator" file="$(find simulator)/configs/simulator.yaml" />
+    <node name="simulator" pkg="simulator" type="simulator" output="screen" required="true">
+        <param name="map/seed" type="int" value="$(arg seed)" />
+        <param name="target/radius" value="0.25" />
+        <param name="tracker/width" value="0.4" />
+        <param name="tracker/length" value="1.0" />
+        <param name="replay_file" value="$(arg input)" />
+        <param name="trace_file" value="$(arg trace)" />
+    </node>
+</launch>

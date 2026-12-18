@@ -14,6 +14,7 @@
 #include "tracking/map.hpp"
 #include "tracking/mpc.hpp"
 #include "tracking/astar.hpp"
+#include "tracking/rollout.hpp"
 
 struct Signal
 {
@@ -87,15 +88,32 @@ int main(int argc, char* argv[])
     nh.getParam("mpc/lambda/distance", params.lambda[ia::Distance]);
     nh.getParam("mpc/lambda/occlusion", params.lambda[ia::Occlusion]);
     nh.getParam("mpc/lambda/smoothness", params.lambda[ia::Smoothness]);
-    ia::ModelPredictiveControl mpc(&map, model, params);
     std::string corner_mode;
     ros::NodeHandle priv("~");
     priv.param<std::string>("corner_mode", corner_mode, "A");
-    if(corner_mode.size() != 1 || corner_mode[0] < 'A' || corner_mode[0] > 'D')
+    if(corner_mode.size() != 1 || corner_mode[0] < 'A' || corner_mode[0] > 'E')
     {
-        ROS_FATAL("Invalid corner_mode '%s', expected A, B, C or D", corner_mode.c_str());
+        ROS_FATAL("Invalid corner_mode '%s', expected A, B, C, D or E", corner_mode.c_str());
         return 1;
     }
+    ia::RolloutMPC rollout;
+    if(corner_mode == "E")
+    {
+        nh.param("rollout/steps", params.n, 8);
+        nh.param("rollout/angle", rollout.angleCost, 100.);
+        nh.param("rollout/reserve", rollout.reserve, 50.);
+        nh.param("rollout/range", rollout.rangeCost, 18.);
+        nh.param("rollout/braking", rollout.braking, true);
+        rollout.step = params.dt;
+        rollout.td = params.td;
+        rollout.n = params.n;
+        if(!rollout.valid() || robot.limit.minCoeff() <= 0 || model.wheelbase <= 0)
+        {
+            ROS_FATAL("Invalid rollout or vehicle parameters");
+            return 1;
+        }
+    }
+    ia::ModelPredictiveControl mpc(&map, model, params);
     mpc.corner.reserve = corner_mode == "B" || corner_mode == "D";
     mpc.corner.view = corner_mode == "C" || corner_mode == "D";
     nh.getParam("corner/space_weight", mpc.corner.wSpace);
@@ -109,8 +127,12 @@ int main(int argc, char* argv[])
         ROS_FATAL("Check /planning/corner weights, center_scale and sight_margin");
         return 1;
     }
-    ROS_INFO("[corner] mode=%s reserve=%d view=%d", corner_mode.c_str(),
-             int(mpc.corner.reserve), int(mpc.corner.view));
+    if(corner_mode == "E")
+        ROS_INFO("[corner] mode=E reserve_weight=%.1f angle_weight=%.1f braking=%d",
+                 rollout.reserve, rollout.angleCost, int(rollout.braking));
+    else
+        ROS_INFO("[corner] mode=%s reserve=%d view=%d", corner_mode.c_str(),
+                 int(mpc.corner.reserve), int(mpc.corner.view));
     ROS_INFO("[%s] Initialized MPC with %d steps.", node, params.n);
 
     /* Initialize A* algorithm */
@@ -180,10 +202,11 @@ int main(int argc, char* argv[])
     /* Target subscriber */
     ros::Subscriber subscriber = nh.subscribe<nav_msgs::Path>("/bezier", 1, [
         &signal, &bezier, &node, &mpc, &planner, &robot, &ctrl, &trajectory, &map,
-        &visualization, &initializer, corner_mode
+        &visualization, &initializer, &rollout, corner_mode
     ](nav_msgs::Path::ConstPtr msg)
     {
-        if(signal.mapping && signal.localization)
+        if(signal.mapping && signal.localization &&
+           msg->poses.size() >= 3 && msg->header.stamp.nsec)
         {
             /* Initialize the Bezier curve */
             bezier.reset(msg->poses.size() - 1, msg->header.stamp.nsec * 1e-9);
@@ -197,9 +220,29 @@ int main(int argc, char* argv[])
 
             /* Get the predictions */
             Eigen::Matrix2Xd target(2, mpc.n + 1);
+            if(corner_mode == "E")
+            {
+                const auto start = ros::WallTime::now();
+                rollout.forecast(bezier, msg->poses.front().header.stamp.toSec(), target);
+                if(!target.allFinite() || !robot.state().allFinite() || !(map.scale() > 0))
+                    return;
+                Eigen::MatrixXd seed;
+                if(signal.detection && signal.lost >= 0 && signal.lost < mpc.n)
+                {
+                    seed = trajectory;
+                    seed.middleCols(1, mpc.n-signal.lost) = trajectory.rightCols(mpc.n-signal.lost);
+                }
+                trajectory = rollout.plan(map, robot, ctrl, target, seed);
+                signal.lost = 0;
+                signal.detection = true;
+                ROS_INFO_THROTTLE(.5, "[corner] mode=E mpc_ms=%.3f",
+                    (ros::WallTime::now()-start).toSec()*1000.);
+                return;
+            }
+
             for(int t = 0; t <= mpc.n; t++)
                 target.col(t) = bezier.pos(t * mpc.dt);
-            
+
             /* Initialize the initial state */
             Eigen::VectorXd tracker(robot.state().size() + ctrl.size());
             tracker.head(robot.state().size()) = robot.state();
@@ -289,7 +332,7 @@ int main(int argc, char* argv[])
     /* Create controller */
     ros::Timer controller = nh.createTimer(ros::Duration(params.dt), [
         &signal, &mpc, &bezier, &robot, &ctrl, &planner, 
-        &trajectory, &command, &visualization, &visualizer, &node
+        &trajectory, &command, &visualization, &visualizer, &node, &rollout, corner_mode
     ](ros::TimerEvent event)
     {
         if(signal.lost == mpc.n && signal.detection)
@@ -317,7 +360,8 @@ int main(int argc, char* argv[])
         {
             /* Publish control command */
             geometry_msgs::Twist twist;
-            ctrl = trajectory.col(++signal.lost).tail(2);
+            const Eigen::Vector2d next = trajectory.col(++signal.lost).tail(2);
+            ctrl = corner_mode == "E" ? rollout.project(robot, ctrl, next) : next;
             twist.angular.z = ctrl.y();
             twist.linear.x = ctrl.x();
             command.publish(twist);

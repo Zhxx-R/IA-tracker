@@ -54,7 +54,8 @@ int main(int argc, char* argv[])
                 predictor.enqueue(msg->pose.position.x, msg->pose.position.y);
                 predictor.predict(tf2::getYaw(msg->pose.orientation));
                 geometry_msgs::PoseStamped pose;
-                pose.header = message.header;
+                // Retain acquisition time. The path header encodes the knot interval.
+                pose.header = msg->header;
 
                 /* Publish control points of Bezier curve */
                 for(int p = 0; p <= bezier.order(); p++)

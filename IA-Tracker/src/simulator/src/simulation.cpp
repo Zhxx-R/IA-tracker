@@ -1,6 +1,8 @@
 /* @author: YueLin */
 
 #include <tf/tf.h>
+#include <fstream>
+#include <iomanip>
 #include <ros/ros.h>
 #include <tf/transform_broadcaster.h>
 #include <pcl_conversions/pcl_conversions.h>
@@ -35,7 +37,8 @@ int main(int argc, char* argv[])
 {
     /* Initialize ROS */
     ros::init(argc, argv, "simulator"); ros::NodeHandle nh("~");
-    const char* node = nh.getNamespace().c_str() + 1;
+    const std::string node_name = nh.getNamespace().substr(1);
+    const char* node = node_name.c_str();
     ROS_INFO("[%s] Initializing node.", node);
 
     /* Initialize frames */
@@ -181,12 +184,44 @@ int main(int argc, char* argv[])
     /* Main loop */
     double hz;
     nh.getParam("map/hz", hz);
+    // Optional benchmark input contains only target poses, one per simulator tick.
+    // The tracker still receives the normal detector, laser and odometry streams.
+    std::ifstream replay;
+    std::ofstream trace;
+    std::string replay_file, trace_file;
+    Eigen::Vector2d applied = Eigen::Vector2d::Zero();
+    if(nh.getParam("replay_file", replay_file))
+    {
+        replay.open(replay_file);
+        nh.getParam("trace_file", trace_file);
+        trace.open(trace_file);
+        if(!replay || !trace)
+        {
+            ROS_FATAL("Cannot open target replay or output trace");
+            return 1;
+        }
+        trace << std::setprecision(12)
+              << "x,y,yaw,qx,qy,qyaw,v,steer,angle_deg,dist_m,occ,fov,range,lost,wall_m\n";
+    }
     ros::Timer loop = nh.createTimer(ros::Duration(1 / hz), [
+        &replay, &trace, &applied, &map,
         &simulator, &tracker, &target,
         &transformer, &broadcaster, &frame, &hz, 
         &pose, &fov, &path, &localization, &views, &trajectories
     ](const ros::TimerEvent&){
         /* 1. Move */
+        if(replay.is_open())
+        {
+            Eigen::Vector3d next;
+            if(!(replay >> next.x() >> next.y() >> next.z()))
+            {
+                if(!replay.eof()) ROS_ERROR("Malformed target replay");
+                trace.close();
+                ros::shutdown();
+                return;
+            }
+            target.control((next - target.pose()) * hz);
+        }
         simulator.step(1 / hz);
 
         /* 2. Publish the pose of the tracker */
@@ -206,6 +241,25 @@ int main(int argc, char* argv[])
 
         /* 4. Visualize the FoV */
         const bool lost = simulator.lost();
+        if(trace.is_open())
+        {
+            // Sample the planning footprint (1.0 x 0.8 m) on the true grid.
+            const Eigen::Vector2d f = tracker.trigonometric(), side(-f.y(), f.x());
+            double wall = map.width;
+            for(int i = -10; i <= 10; ++i)
+                for(int j = -8; j <= 8; ++j)
+                {
+                    const Eigen::Vector2d p = tracker.pos() + 0.05 * (i*f + j*side);
+                    wall = std::min(wall, double(map.at(p.x(), p.y())));
+                }
+            trace << tracker.x() << ',' << tracker.y() << ',' << tracker.yaw() << ','
+                  << target.x() << ',' << target.y() << ',' << target.yaw() << ','
+                  << applied.x() << ',' << applied.y() << ',' << simulator.ae()*rad2deg
+                  << ',' << simulator.td() << ',' << simulator.occ() << ','
+                  << (simulator.ae() >= simulator.alpha) << ','
+                  << (simulator.td() > simulator.distance) << ',' << lost << ','
+                  << wall << std::endl;
+        }
         // Report every visible-to-lost transition without changing the detector.
         static bool previously_lost = false;
         if(lost && !previously_lost)
@@ -254,8 +308,9 @@ int main(int argc, char* argv[])
 
     /* Tracker controller */
     ros::Subscriber cmd = nh.subscribe<geometry_msgs::Twist>(
-        "/cmd_vel", 1, [&tracker](const geometry_msgs::Twist::ConstPtr& cmd){
-            tracker.control({cmd->linear.x, angle(cmd->angular.z)});
+        "/cmd_vel", 1, [&tracker, &applied](const geometry_msgs::Twist::ConstPtr& cmd){
+            applied << cmd->linear.x, angle(cmd->angular.z);
+            tracker.control(applied);
         }
     );
 

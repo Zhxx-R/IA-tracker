@@ -48,3 +48,11 @@ corner:
     edge_weight: 750.0
     sweep_weight: 450.0
     sight_margin: 0.48
+
+# Simulation-only mode E. Weights for centering, lateral clearance and distance.
+rollout:
+    steps: 8
+    angle: 100.0
+    reserve: 50.0
+    range: 18.0
+    braking: true

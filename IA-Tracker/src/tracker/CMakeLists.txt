@@ -99,3 +99,11 @@ if(${REAL_WORLD})
         libnvinfer_plugin.so
     )
 endif()
+
+if(CATKIN_ENABLE_TESTING)
+    catkin_add_gtest(rollout_test test/rollout_test.cpp src/tracking/map.cpp)
+    if(TARGET rollout_test)
+        target_compile_options(rollout_test PRIVATE ${OpenMP_CXX_FLAGS})
+        target_link_libraries(rollout_test ${OpenMP_CXX_LIBRARIES} ${OpenCV_LIBRARIES})
+    endif()
+endif()
