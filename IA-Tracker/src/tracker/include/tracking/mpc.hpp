@@ -4,6 +4,7 @@
 
 #include "tracking/car.hpp"
 #include "tracking/map.hpp"
+#include "tracking/visibility.hpp"
 
 namespace ia
 {
@@ -28,6 +29,7 @@ namespace ia
 
             /* Robot model */
             Car robot;
+            CornerPreview corner;
 
             /* Hyperparameters */
             const int n, kappa;
@@ -64,7 +66,7 @@ namespace ia
             const double eps, steps, delta, epsilon, wolfe, armijo;
         
         public:
-            ~ModelPredictiveControl() {delete grads;}
+            ~ModelPredictiveControl() {delete[] grads;}
 
             ModelPredictiveControl(Map* world, Model model, Parameters& params);
 

@@ -323,16 +323,29 @@ namespace ia
                 td * td - distance * distance
             ) / (distance * distance * distance) * diff;
 
-            /* Viewing angle cost */
-            double a = robot.yaw() - std::atan2(diff.y(), diff.x());
-            costs[Angle] += weight * lambda[Angle] * (1 - std::cos(a));
-            
-            /* Gradient of angle cost */
-            distance *= distance; 
-            gradients.col(i) += weight * lambda[Angle] * Eigen::Vector3d(
-                // diff.y() / distance, -diff.x() / distance, 1 change
-                -diff.y() / distance, diff.x() / distance, 1
-            ) * std::sin(a);
+            // Freeze corner geometry before the solve. Reuse the original
+            // state-to-control Jacobians below for both additional terms.
+            if(!corner.active() || !corner.view)
+            {
+                /* Viewing angle cost */
+                double a = robot.yaw() - std::atan2(diff.y(), diff.x());
+                costs[Angle] += weight * lambda[Angle] * (1 - std::cos(a));
+
+                /* Gradient of angle cost */
+                distance *= distance;
+                gradients.col(i) += weight * lambda[Angle] * Eigen::Vector3d(
+                    // diff.y() / distance, -diff.x() / distance, 1 change
+                    -diff.y() / distance, diff.x() / distance, 1
+                ) * std::sin(a);
+            }
+            if(corner.active())
+            {
+                Eigen::Vector3d added = Eigen::Vector3d::Zero();
+                costs[Angle] += weight * corner.stage(
+                    robot, prediction.col(i), lambda[Angle], added
+                );
+                gradients.col(i) += weight * added;
+            }
 
             /* Occlusion cost and its gradient */
             for(int k = 1; k <= kappa; k++)

@@ -3,6 +3,8 @@
 <launch>
 
     <arg name="real_world" default="true" />
+    <!-- A baseline, B swept reserve, C visibility, D both -->
+    <arg name="corner_mode" default="A" />
 
     <rosparam file="$(find ia_tracker)/configs/mapping.yaml" ns="mapping" command="load" />
     <rosparam file="$(find ia_tracker)/configs/tracking.yaml" ns="planning" command="load" />
@@ -21,7 +23,10 @@
     </group>
 
     <node name="mapping" pkg="ia_tracker" type="mapping" output="screen" />
-    <node name="tracking" pkg="ia_tracker" type="tracking" output="screen" />
+    <node name="tracking" pkg="ia_tracker" type="tracking" output="screen">
+        <param name="corner_mode" type="str" value="A" if="$(arg real_world)" />
+        <param name="corner_mode" type="str" value="$(arg corner_mode)" unless="$(arg real_world)" />
+    </node>
     <node name="prediction" pkg="ia_tracker" type="prediction" output="screen" />
 
 </launch>

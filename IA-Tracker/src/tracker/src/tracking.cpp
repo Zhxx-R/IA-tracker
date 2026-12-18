@@ -62,7 +62,7 @@ int main(int argc, char* argv[])
     Eigen::Vector2d ctrl = Eigen::Vector2d::Zero();
     ROS_INFO(
         "[%s] Initialized robot model with %ld vertices.", 
-        node, robot.convex(nullptr).cols()
+        node, static_cast<long>(robot.convex(nullptr).cols())
     );
 
     /* Initialize L-BFGS */
@@ -88,6 +88,29 @@ int main(int argc, char* argv[])
     nh.getParam("mpc/lambda/occlusion", params.lambda[ia::Occlusion]);
     nh.getParam("mpc/lambda/smoothness", params.lambda[ia::Smoothness]);
     ia::ModelPredictiveControl mpc(&map, model, params);
+    std::string corner_mode;
+    ros::NodeHandle priv("~");
+    priv.param<std::string>("corner_mode", corner_mode, "A");
+    if(corner_mode.size() != 1 || corner_mode[0] < 'A' || corner_mode[0] > 'D')
+    {
+        ROS_FATAL("Invalid corner_mode '%s', expected A, B, C or D", corner_mode.c_str());
+        return 1;
+    }
+    mpc.corner.reserve = corner_mode == "B" || corner_mode == "D";
+    mpc.corner.view = corner_mode == "C" || corner_mode == "D";
+    nh.getParam("corner/space_weight", mpc.corner.wSpace);
+    nh.getParam("corner/center_scale", mpc.corner.centerScale);
+    nh.getParam("corner/sight_weight", mpc.corner.wSight);
+    nh.getParam("corner/edge_weight", mpc.corner.wEdge);
+    nh.getParam("corner/sweep_weight", mpc.corner.wTip);
+    nh.getParam("corner/sight_margin", mpc.corner.lineMargin);
+    if(!mpc.corner.valid())
+    {
+        ROS_FATAL("Check /planning/corner weights, center_scale and sight_margin");
+        return 1;
+    }
+    ROS_INFO("[corner] mode=%s reserve=%d view=%d", corner_mode.c_str(),
+             int(mpc.corner.reserve), int(mpc.corner.view));
     ROS_INFO("[%s] Initialized MPC with %d steps.", node, params.n);
 
     /* Initialize A* algorithm */
@@ -157,7 +180,7 @@ int main(int argc, char* argv[])
     /* Target subscriber */
     ros::Subscriber subscriber = nh.subscribe<nav_msgs::Path>("/bezier", 1, [
         &signal, &bezier, &node, &mpc, &planner, &robot, &ctrl, &trajectory, &map,
-        &visualization, &initializer
+        &visualization, &initializer, corner_mode
     ](nav_msgs::Path::ConstPtr msg)
     {
         if(signal.mapping && signal.localization)
@@ -183,6 +206,7 @@ int main(int argc, char* argv[])
             tracker.tail(ctrl.size()) = ctrl;
 
             /* Reuse the current trajectory when its terminal state is still valid. */
+            const ros::WallTime init_start = ros::WallTime::now();
             bool reuse = false;
             if(signal.lost >= 0 && signal.lost + 1 < trajectory.cols())
             {
@@ -218,6 +242,7 @@ int main(int argc, char* argv[])
                 initial = planner.track(target, tracker, 2 * mpc.n * mpc.dt);
             }
 
+            const double init_ms = (ros::WallTime::now() - init_start).toSec()*1000.;
             nav_msgs::Path path;
             path.header = visualization.header;
             path.header.stamp = ros::Time::now();
@@ -231,11 +256,23 @@ int main(int argc, char* argv[])
                 path.poses[p].pose.orientation.w = std::cos(initial(2, p) / 2);
             }
             initializer.publish(path);
+            const ros::WallTime preview_start = ros::WallTime::now();
+            if(!signal.detection || signal.lost >= 2)
+                mpc.corner.reset();
+            const bool active = mpc.corner.update(map, robot, target, mpc.dt);
+            const ros::WallTime solve_start = ros::WallTime::now();
             mpc.set(initial, target.rightCols(mpc.n));
             ROS_DEBUG("[%s] Start model predictive control.", node);
             
             /* Model predictive control */
             trajectory = mpc.ctrl();
+            const double mpc_ms = (ros::WallTime::now()-solve_start).toSec()*1000.;
+            const double preview_ms = (solve_start-preview_start).toSec()*1000.;
+            ROS_INFO_THROTTLE(0.5, "[corner] mode=%s active=%d committed=%d "
+                              "reserve_m=%.3f reuse=%d init_ms=%.3f preview_ms=%.3f mpc_ms=%.3f",
+                              corner_mode.c_str(), int(active), int(mpc.corner.committed()),
+                              mpc.corner.reserve ? mpc.corner.clearance() : 0., int(reuse),
+                              init_ms, preview_ms, mpc_ms);
             ROS_DEBUG("[%s] Steps: %d", node, mpc.iters);
             ROS_DEBUG("[%s] VA: %f", node, mpc.costs[ia::Cost::Angle]);
             ROS_DEBUG("[%s] TD: %f", node, mpc.costs[ia::Cost::Distance]);

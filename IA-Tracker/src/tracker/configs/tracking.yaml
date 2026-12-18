@@ -39,3 +39,12 @@ lbfgs:
     memory: 8
     epsilon: 0.00001
     iters: 64
+
+# Used only in simulation with corner_mode B, C or D.
+corner:
+    space_weight: 60.0
+    center_scale: 0.12
+    sight_weight: 500.0
+    edge_weight: 750.0
+    sweep_weight: 450.0
+    sight_margin: 0.48

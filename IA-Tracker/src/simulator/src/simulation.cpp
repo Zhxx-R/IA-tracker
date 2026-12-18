@@ -206,6 +206,18 @@ int main(int argc, char* argv[])
 
         /* 4. Visualize the FoV */
         const bool lost = simulator.lost();
+        // Report every visible-to-lost transition without changing the detector.
+        static bool previously_lost = false;
+        if(lost && !previously_lost)
+        {
+            ROS_WARN("[first_loss] t=%.3f occ=%d fov=%d range=%d angle_deg=%.2f "
+                     "half_deg=%.2f dist_m=%.3f max_m=%.3f",
+                     ros::Time::now().toSec(), int(simulator.occ()),
+                     int(simulator.ae() >= simulator.alpha), int(simulator.td() > simulator.distance),
+                     simulator.ae() * 57.29577951308232, simulator.alpha * 57.29577951308232,
+                     simulator.td(), simulator.distance);
+        }
+        previously_lost = lost;
         fov[lost].poses.clear();
         for(int r = 0; r < 2; r++)
             views[r].publish(fov[r]);
