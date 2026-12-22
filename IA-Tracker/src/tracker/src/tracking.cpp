@@ -133,6 +133,9 @@ int main(int argc, char* argv[])
     ia::ModelPredictiveControl mpc(&map, model, params);
     mpc.paper = strong;
     nh.param("paper/swept_body",mpc.objective.sweptBody,false);
+    nh.param("paper/terminal_clearance",mpc.objective.terminalClearance,false);
+    if(mpc.objective.terminalClearance)
+        mpc.objective.footprint.configure(robot,2*mpc.n*mpc.dt);
     nh.param("paper/soft_controls",mpc.objective.softControls,false);
     nh.param("paper/cumulative_sight",mpc.objective.cumulativeSight,false);
     nh.param("paper/sight_tangent",mpc.objective.useTangent,false);

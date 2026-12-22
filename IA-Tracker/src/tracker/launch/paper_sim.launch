@@ -5,6 +5,7 @@
          For the old six-step dual solve use single:=false repair:=false. -->
     <arg name="single" default="true" />
     <arg name="future_first" default="$(arg single)" />
+    <arg name="terminal_clearance" default="$(arg single)" />
     <arg name="repair" default="true" />
     <!-- Optional predicted sightline test. Leave the prior baseline unchanged. -->
     <arg name="sight_tangent" default="false" />
@@ -21,6 +22,7 @@
         <param name="exp_known" value="true" />
         <param name="lbfgs/iters" value="100" />
         <param name="paper/swept_body" value="true" />
+        <param name="paper/terminal_clearance" type="bool" value="$(arg terminal_clearance)" />
         <param name="paper/soft_controls" value="true" />
         <param name="paper/cumulative_sight" value="true" />
         <param name="paper/check_braking" value="true" />

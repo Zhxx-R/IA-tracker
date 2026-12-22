@@ -20,6 +20,7 @@ class PaperObjective {
     std::vector<Stage> cache;
 public:
     bool legacyFloat=false;
+    bool terminalClearance=false;
     bool sweptBody=false, softControls=false, cumulativeSight=false;
     Footprint footprint;
     SightTangent tangent;
@@ -185,6 +186,29 @@ public:
                 gc+=250*g;
             }
             double gy=ga;
+            // Terminal clearance along the direction needed to keep range.
+            // Estimate signed travel from predictions, frozen for this solve.
+            if(terminalClearance && sweptBody && j==n-1 && n>1) {
+                const V axis(std::cos(pos(2,0)),std::sin(pos(2,0)));
+                const double speed=(q.col(n-1)-q.col(0)).dot(axis)/((n-1)*dt);
+                const double reference=std::max(-car.limit.x(),std::min(car.limit.x(),speed));
+                const double step=dt*reference;
+                // Sum squared longitudinal drift over the same probe interval.
+                const double sumTimeSquared=dt*dt*n*(n+1)*(2*n+1)/6.;
+                const double dv=cmd(0,n)-reference;
+                total+=.5*sumTimeSquared*dv*dv;
+                s.sweptInput.x()+=sumTimeSquared*dv;
+                for(int k=1;k<=n;++k) {
+                    const double l=k*step;
+                    Pose probe=z,g;
+                    probe.head<2>()+=l*f;
+                    const double cost=footprint.cost(probe,f.x(),f.y(),g);
+                    total+=cost/n;
+                    gc+=g.head<2>()/n;
+                    // gc's b*side lever arm is added below for sensor terms.
+                    gy+=(g.z()+(l-b)*g.head<2>().dot(side))/n;
+                }
+            }
             if(!sweptBody) for(int a=-1;a<=1;++a) for(int l=-1;l<=1;++l) {
                 const V off=.5*(a*car.length*f+l*car.width*side);
                 const double err=bodyClearance-(legacyFloat?map.distance(c+off,&normal):map.interpolate(c+off,normal));

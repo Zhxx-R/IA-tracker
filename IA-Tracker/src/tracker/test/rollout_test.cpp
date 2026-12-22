@@ -377,6 +377,44 @@ TEST(PaperControl, FirstHoldDelayCanExhaustBrakingDistance)
     }
 }
 
+TEST(PaperControl, TerminalClearanceGradientInForwardAndReverse)
+{
+    ia::Car car({.8,1.,.65,90.,1.5,3.,33.,45.});
+    ia::Map map;
+    ia::PaperObjective obj;
+    obj.softControls=obj.sweptBody=obj.cumulativeSight=true;
+    obj.footprint.configure(car,2.4);
+    for(double sign : {-1.,1.}) {
+        std::vector<int8_t> grid(200*200,0);
+        // Off-axis obstacle only in the continuation of the terminal pose.
+        grid[110*200+(sign>0 ? 145 : 68)]=100;
+        map.update(grid.data(),200,200,.05,-5.,-5.);
+        obj.footprint.prepare(map,Vec::Zero(),.2);
+        Eigen::Matrix2Xd q(2,6);
+        for(int i=0;i<6;++i) q.col(i)=Vec(2.5+sign*.2*(i+1),0.);
+        Eigen::VectorXd x=Eigen::VectorXd::Zero(12),g(12),base(12),tmp(12);
+        x.head(6).setConstant(sign*.65);
+        auto value=[&](const Eigen::VectorXd& u,Eigen::VectorXd& grad) {
+            Eigen::Matrix3Xd poses=Eigen::Matrix3Xd::Zero(3,7);
+            Eigen::Matrix2Xd cmd=Eigen::Matrix2Xd::Zero(2,7);
+            cmd(0,0)=sign*.65;
+            return obj.evaluate(map,car,q,.2,2.5,u,grad,poses,cmd);
+        };
+        obj.terminalClearance=false;
+        const double before=value(x,base);
+        obj.terminalClearance=true;
+        const double after=value(x,g);
+        EXPECT_GT(after-before,.5*3.64*.35*.35);
+        EXPECT_GT((g-base).tail(6).norm(),1.e-3);
+        for(int k=0;k<x.size();++k) {
+            const Eigen::VectorXd h=1.e-6*Eigen::VectorXd::Unit(12,k);
+            const double plus=value(x+h,tmp);
+            const double minus=value(x-h,tmp);
+            EXPECT_NEAR(g[k],(plus-minus)/2.e-6,1.e-5);
+        }
+    }
+}
+
 TEST(PaperControl, TerminalRangeUsesRelativeMotionAndSensorOrigin)
 {
     ia::Car car({.8,1.,.65,90.,1.5,3.,33.,45.});
