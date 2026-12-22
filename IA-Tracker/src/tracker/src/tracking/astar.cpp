@@ -1,10 +1,13 @@
 /* @author: YueLin */
 
+#include <array>
+#include <map>
 #include <queue>
 #include <limits>
 #include <utility>
 
 #include "tracking/astar.hpp"
+#include "tracking/footprint.hpp"
 
 namespace ia
 {
@@ -17,37 +20,152 @@ namespace ia
         radius(std::tan(deg2rad * model.psi) / model.wheelbase), td(config.td) 
     {}
 
-    Eigen::MatrixXd HybridAStar::track(const Eigen::Matrix2Xd& targets,
-                                       Eigen::VectorXd tracker,
-                                       const double timeout)
-    {
-        /* Malloc memory */
-        if(!malloc(tracker.size()))
-            return tracker;
-
-        /* Planning */
-        int n = 0;
-        bool visible = false;
-        Eigen::Vector3d target;
-        target.head(2) = targets.col(0);
-        const Eigen::Vector3d start = tracker.head(3);
-        while(n < targets.cols() && !visible)
+    namespace {
+        Eigen::Vector2d bounded(const Car& car, double dt, const Eigen::Vector2d& last,
+                                const Eigen::Vector2d& desired)
         {
-            /* If it is planned for all target's position */
-            if(n && (target.head(2) - targets.rightCols(1)).squaredNorm() 
-                  < map->scale() * map->scale())
-                break;
-            
-            /* Get the predicted position of the target */
-            target.head(2) = targets.col(n++);
-
-            /* Try planning */
-            Eigen::MatrixXd path = plan(target, tracker, timeout, &visible);
-            if(visible) return path;
+            const Eigen::Vector2d rate = dt * car.limit.tail<2>();
+            const Eigen::Vector2d limit = car.limit.head<2>();
+            return desired.cwiseMin(last+rate).cwiseMax(last-rate).cwiseMin(limit).cwiseMax(-limit);
         }
 
-        /* If no visible point */
-        tracker.head(3) = start;
+        // A zero initial guess cannot stop or straighten the car instantly.
+        // Both search and reuse check the motion implied by output rate limits.
+        bool zeroTail(const Map& map, Car& robot, Eigen::Vector2d prev, int count, double dt)
+        {
+            for(int j=0;j<count;++j) {
+                prev=bounded(robot,dt,prev,Eigen::Vector2d::Zero());
+                if(!Footprint::advance(map,robot,prev,dt)) return false;
+                if(prev.isZero(0.)) break;
+            }
+            return true;
+        }
+    }
+
+    bool HybridAStar::reuse(const Eigen::MatrixXd& previous, int consumed,
+                            const Eigen::VectorXd& start, const Eigen::Matrix2Xd& targets,
+                            Eigen::MatrixXd& seed, bool* safe) const
+    {
+        if(safe) *safe=false;
+        if(consumed<0 || consumed+1>=previous.cols() || targets.cols()<2) return false;
+        Car from=car;
+        from.set(start.head<3>());
+        const int count=std::min<int>(targets.cols(),previous.cols()-consumed);
+        seed.resize(5,count);
+        seed.col(0)=start;
+        for(int j=1;j<count;++j) {
+            const int k=consumed+j;
+            const auto u=bounded(from,dt,seed.col(j-1).tail<2>(),previous.col(k).tail<2>());
+            if(!u.allFinite() || !Footprint::advance(*map,from,u,dt)) return false;
+            seed.col(j)<<from.state(),u;
+        }
+        Car tail=from;
+        if(!zeroTail(*map,tail,seed.col(count-1).tail<2>(),targets.cols()-count,dt)) return false;
+        if(safe) *safe=true;
+        zeroPad(seed,targets.cols()-1);
+        const Eigen::Vector2d q=targets.rightCols<1>();
+        const Eigen::Vector2d d=q-from.state().head<2>();
+        // As in the search, test the actual reference endpoint, not padding.
+        return std::abs(d.norm()-td)<epsilon &&
+               std::abs(angle(from.yaw()-std::atan2(d.y(),d.x())))<car.fov/2 &&
+               map->visible(from.state().head<2>(),q);
+    }
+
+    HybridAStar::SeedSource HybridAStar::initialize(
+        Reference& ref, int consumed, const Eigen::VectorXd& start,
+        const Eigen::Matrix2Xd& targets, Eigen::MatrixXd& seed, int& goal, int& steps)
+    {
+        goal=-1;
+        steps=0;
+        const int horizon=targets.cols()-1;
+        if(consumed<0 || ref.cursor+consumed+1>=ref.path.cols()) ref=Reference{};
+        else ref.cursor+=consumed;
+        bool safe=false;
+        if(ref.path.cols()) {
+            const bool visible=reuse(ref.path,ref.cursor,start,targets,seed,&safe);
+            if(safe) steps=std::min<int>(horizon,ref.path.cols()-1-ref.cursor);
+            if(visible) return SeedSource::Reused;
+        }
+
+        // A visibility miss requests replanning. It does not invalidate a
+        // collision-free prefix. Do not overwrite it until search succeeds.
+        Eigen::MatrixXd candidate=track(targets,start,horizon*dt,&goal);
+        if(goal<0 && safe) return SeedSource::Retained;
+        ref=Reference{};
+        if(goal>=0) ref.path=candidate;
+        steps=candidate.cols()-1;
+        seed=std::move(candidate);
+        zeroPad(seed,horizon);
+        return goal>=0 ? SeedSource::Searched : SeedSource::Empty;
+    }
+
+    void HybridAStar::complete(Eigen::MatrixXd& seed, const Eigen::Matrix2Xd& targets) const
+    {
+        // One constant-input extension for every length, including a zero-edge
+        // result. The root carries the last published command, not a chase guess.
+        const int count=seed.cols();
+        if(count>=targets.cols()) return;
+        Car from=car;
+        from.set(seed.col(count-1).head<3>());
+        seed.conservativeResize(Eigen::NoChange,targets.cols());
+        const int sub=std::max(1,int(std::round(dt/.05)));
+        for(int j=count;j<seed.cols();++j) {
+            const Eigen::Vector2d u=seed.col(j-1).tail<2>();
+            for(int k=0;k<sub;++k) from.set(from.step(dt/sub,u));
+            seed.col(j)<<from.state(),u;
+        }
+    }
+
+    bool HybridAStar::observes(int index, const Eigen::Vector2d& q, double horizon) const
+    {
+        const auto z=states.col(index);
+        const Eigen::Vector2d d=q-z.head<2>();
+        if(std::abs(d.norm()-td)>=epsilon ||
+           std::abs(angle(z.z()-std::atan2(d.y(),d.x())))>=car.fov/2 ||
+           !map->visible(z.head<2>(),q)) return false;
+        if(!constrained) return true;
+        Car tail=car;
+        tail.set(z.head<3>());
+        return zeroTail(*map,tail,z.tail<2>(),std::lround((horizon-times[index])/dt),dt);
+    }
+
+    Eigen::MatrixXd HybridAStar::pathTo(int index) const
+    {
+        int length=0;
+        for(int i=index;i!=-1;i=parent[i]) ++length;
+        Eigen::MatrixXd path(states.rows(),length);
+        for(int i=index;i!=-1;i=parent[i]) path.col(--length)=states.col(i);
+        return path;
+    }
+
+    Eigen::MatrixXd HybridAStar::track(const Eigen::Matrix2Xd& targets,
+                                       Eigen::VectorXd tracker,
+                                       const double timeout, int* matchedStep)
+    {
+        if(matchedStep) *matchedStep = -1;
+        if(!targets.cols() || !malloc(tracker.size()))
+            return tracker;
+
+        remaining=budget;
+        const int last=targets.cols()-1;
+        const bool timed=constrained && futureFirst;
+        // Reserve expansions for shorter deadlines. Each search gets a
+        // share proportional to its depth, plus unused work from prior tries.
+        const int totalDepth=std::max(1,last*(last+1)/2);
+        for(int k=0;k<=last && (!budget || remaining>0);++k) {
+            const int step=futureFirst ? last-k : k;
+            arrivalLimit=timed ? std::min(timeout,step*dt) : timeout;
+            reserve=0;
+            if(timed && budget>1 && step>0)
+                reserve=1+(budget-1)*(step*(step-1)/2)/totalDepth;
+            bool visible=false;
+            Eigen::Vector3d target(targets(0,step),targets(1,step),0.);
+            Eigen::MatrixXd path = plan(target, tracker, timeout, &visible);
+            if(visible) {
+                if(matchedStep) *matchedStep=step;
+                return path;
+            }
+        }
         return tracker;
     }
 
@@ -59,6 +177,9 @@ namespace ia
         if(!malloc(tracker.size()))
             return tracker;
 
+        remaining=budget;
+        reserve=0;
+        arrivalLimit=timeout;
         /* Planning */
         bool navigation = true;
         return plan(target, tracker, timeout, &navigation);
@@ -74,13 +195,30 @@ namespace ia
 
         /* Initialize the open set and arrays */
         std::priority_queue<std::pair<double, int>> open;
-        std::fill_n(g, size, std::numeric_limits<double>::infinity());
-        std::fill_n(closed, size, false);
+        if(budget) {
+            seen.resize(size);
+            for(int i : touched) seen[i]=0;
+            touched.clear();
+        } else {
+            std::fill_n(g, size, std::numeric_limits<double>::infinity());
+            std::fill_n(closed, size, false);
+        }
+
+        // A stationary change of steering or speed changes reachable successors.
+        // Use sparse control bins instead of multiplying the full map allocation.
+        std::map<std::array<int,3>,int> bins;
+        const auto addressOf=[&](const Eigen::VectorXd& z) {
+            const int cell=hash(z.head<3>());
+            if(!constrained) return cell;
+            const std::array<int,3> key{{cell, int(std::round(z[3]/(dt*car.limit[2]))),
+                                               int(std::round(z[4]/(dt*car.limit[3])))}};
+            return bins.emplace(key,int(bins.size())).first->second;
+        };
 
         /* Set the first state */
-        const Eigen::Vector3d start = tracker.head(3);
-        std::vector<Eigen::VectorXd> path;
-        int index = hash(tracker.head(3));
+        const Eigen::VectorXd trackerStart = tracker;
+        int index = addressOf(tracker);
+        init(index);
         states.col(index) = tracker;
         parent[index] = -1;
         times[index] = 0; 
@@ -97,28 +235,17 @@ namespace ia
             open.pop();
 
             /* Check timeout and closed */
-            if(times[index] > timeout || closed[index])
+            if(times[index] > arrivalLimit+(constrained?1.e-9:0.) || closed[index])
                 continue;
+            if(budget) {
+                if(remaining<=reserve) break;
+                --remaining;
+            }
             closed[index] = true;
 
             /* Check current state */
             tracker = states.col(index);
-            *nav = visibility?
-            (
-                /* Check tracking distance */
-                epsilon > std::fabs(td - (
-                    tracker.head(2) - target.head(2)
-                ).norm()) &&
-
-                /* Check viewing angle */
-                std::fabs(angle(tracker.z() - std::atan2(
-                    target.y() - tracker.y(), target.x() - tracker.x()
-                ))) < car.fov / 2 &&
-                
-                /* Check occlusion */
-                map->visible(tracker.head(2), target.head(2))
-            )
-            :
+            *nav = visibility ? observes(index,target.head<2>(),timeout) :
             (
                 /* Check distance */
                 (tracker.head(2) - target.head(2)).squaredNorm() < epsilon 
@@ -128,46 +255,44 @@ namespace ia
                 std::fabs(angle(tracker.z() - target.z())) < car.fov / 2
             );
 
-            /* If found a path */
-            if(*nav)
-            {
-                do path.push_back(states.col(index));
-                while((index = parent[index]) != -1);
-                break;
-            }
+            if(*nav) return pathTo(index);
 
             /* Expand states */
+            if(constrained && times[index]+dt>arrivalLimit+1.e-9) continue;
             car.set(tracker.head(3));
-            for(double a = car.limit.y(); a >= -car.limit.y(); a -= da)
-            for(double v = car.limit.x(); v >= -car.limit.x(); v -= dv)
-            if(dt * std::fabs(v) >= map->scale())
+            const Eigen::Vector2d prev=tracker.tail<2>();
+            const double av=constrained?1.:car.limit.x(), aa=constrained?1.:car.limit.y();
+            for(double a=aa;a>=-aa;a-=constrained?1.:da)
+            for(double v=av;v>=-av;v-=constrained?1.:dv)
             {
-                /* Calculate the next state */
-                Car robot = car;
-                tracker.head(3) = car.step(dt, Eigen::Vector2d(v, a));
-                const int address = hash(tracker.head(3));
-                robot.set(tracker.head(3));
-
-                /* Check valid */
-                bool push = !closed[address];
-                const Eigen::Matrix2Xd points = robot.convex(nullptr);
-                for(int p = 0; push && p < points.cols(); p++)
-                    push = !map->occupied(map->index(
-                        points(0, p), points(1, p)
-                    ));
-
-                /* Push the state */
-                if(push && !map->occupied(map->index(robot.x(), robot.y())))
+                Car robot=car;
+                Eigen::Vector2d u(v,a);
+                if(constrained) {
+                    u=bounded(car,dt,prev,prev+dt*car.limit.tail<2>().cwiseProduct(u));
+                    if(!Footprint::advance(*map,robot,u,dt)) continue;
+                } else {
+                    if(dt*std::abs(v)<map->scale()) continue;
+                    robot.set(car.step(dt,u));
+                    const Eigen::Matrix2Xd points=robot.convex(nullptr);
+                    bool blocked=map->occupied(map->index(robot.x(),robot.y()));
+                    for(int p=0;!blocked && p<points.cols();++p)
+                        blocked=map->occupied(map->index(points(0,p),points(1,p)));
+                    if(blocked) continue;
+                }
+                tracker<<robot.state(),u;
+                const int address=addressOf(tracker);
+                if(address>=size) continue;
+                init(address);
+                if(!closed[address])
                 {
                     const double cost = g[index] + dt * (
-                        std::fabs(v) + radius * std::fabs(std::tan(a)) + 
-                        car.limit.x() * (v * states.col(index).w() < -1e-10)
+                        std::fabs(u.x()) + radius * std::fabs(std::tan(u.y())) +
+                        car.limit.x() * (u.x() * states.col(index).w() < -1e-10)
                     );
                     if(cost < g[address])
                     {
                         g[address] = cost;
                         parent[address] = index;
-                        tracker.tail(2) << v, a;
                         states.col(address) = tracker;
                         times[address] = times[index] + dt;
                         open.push(std::make_pair(-f(
@@ -178,17 +303,7 @@ namespace ia
             }
         }
 
-        /* Convert the path to Eigen matrix */
-        if(*nav)
-        {
-            index = path.size();
-            Eigen::MatrixXd trajectory(states.rows(), index);
-            for(Eigen::VectorXd& state: path)
-                trajectory.col(--index) = state;
-            return trajectory;
-        }
-        tracker.head(3) = start;
-        return tracker;
+        return trackerStart;
     }
 
 }

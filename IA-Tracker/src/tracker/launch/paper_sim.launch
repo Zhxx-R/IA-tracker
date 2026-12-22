@@ -1,0 +1,35 @@
+<!-- Simulation tracker only. The simulator publishes current target poses. -->
+<launch>
+    <arg name="stats" default="" />
+    <!-- Archived comparison: single:=false sight_tangent:=true.
+         For the old six-step dual solve use single:=false repair:=false. -->
+    <arg name="single" default="true" />
+    <arg name="future_first" default="$(arg single)" />
+    <arg name="repair" default="true" />
+    <!-- Optional predicted sightline test. Leave the prior baseline unchanged. -->
+    <arg name="sight_tangent" default="false" />
+    <include file="$(find ia_tracker)/launch/main.launch">
+        <arg name="real_world" value="false" />
+        <arg name="corner_mode" value="A" />
+    </include>
+    <param name="/prediction/tau" value="0.6" type="double" />
+    <group ns="planning">
+        <param name="exp_strong" value="true" />
+        <param name="exp_multi" type="bool" value="$(eval not arg('single'))" />
+        <param name="astar/future_first" type="bool" value="$(arg future_first)" />
+        <param name="exp_bound" value="true" />
+        <param name="exp_known" value="true" />
+        <param name="lbfgs/iters" value="100" />
+        <param name="paper/swept_body" value="true" />
+        <param name="paper/soft_controls" value="true" />
+        <param name="paper/cumulative_sight" value="true" />
+        <param name="paper/check_braking" value="true" />
+        <param name="mpc/n" type="int" value="$(eval 10 if arg('repair') and not arg('single') else 6)" />
+        <param name="exp_tail" type="str" value="$(eval 'tangent' if arg('repair') and not arg('single') else 'clamp')" />
+        <param name="paper/sensor_range" type="double" value="$(eval 5.0 if arg('repair') else 0.0)" />
+        <param name="paper/command_slack" type="double" value="$(eval 0.1 if arg('repair') else 0.0)" />
+        <param name="paper/terminal_range" type="bool" value="$(eval arg('repair') and not arg('single'))" />
+        <param name="paper/sight_tangent" type="bool" value="$(arg sight_tangent)" />
+        <param name="exp_stats" value="$(arg stats)" type="str" />
+    </group>
+</launch>

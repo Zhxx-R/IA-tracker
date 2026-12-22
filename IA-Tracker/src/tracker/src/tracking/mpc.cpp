@@ -22,6 +22,8 @@ namespace ia
         eps(params.eps), steps(params.steps), delta(params.delta), 
         epsilon(params.epsilon), wolfe(params.wolfe), armijo(params.armijo)
     {
+        objective.footprint.configure(robot,n*dt);
+
         /* Initialize costs */
         costs = Eigen::VectorXd::Zero(Costs);
 
@@ -144,7 +146,7 @@ namespace ia
         {
             int iter = 1, end = 0, bound = 0;
             double step = 1. / d.norm();
-            while(++iters)
+            while(++iters && (!paper || iters<=iterations))
             {
                 /* Store the current position and gradient vectors */
                 x0 = x; g0 = grad;
@@ -262,7 +264,19 @@ namespace ia
         }
 
         /* Update the control commands */
-        propagate();
+        if(paper && mode) {
+            // Reintegrate and compare only commands that the car can execute.
+            const bool soft=objective.softControls;
+            if(soft) {
+                objective.softControls=false;
+                cost();
+                x.head(n)=cmd.topRightCorner(1,n).transpose();
+                x.tail(n)=cmd.bottomRightCorner(1,n).transpose();
+            }
+            cost();
+            objective.softControls=soft;
+        }
+        else propagate();
         trajectory.topRows(pos.rows()) = pos;
         trajectory.bottomRows(cmd.rows()) = cmd;
         return trajectory;
@@ -270,6 +284,10 @@ namespace ia
 
     double ModelPredictiveControl::cost()
     {
+        if(paper && mode) {
+            costs.setZero();
+            return costs[Angle]=objective.evaluate(*map,robot,prediction,dt,td,x,grad,pos,cmd);
+        }
         /* Initialize */
         propagate();
         costs.setZero();

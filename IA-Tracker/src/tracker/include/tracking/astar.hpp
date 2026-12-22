@@ -20,8 +20,55 @@ namespace ia
         
         public:
             const double dv, da, dt, epsilon, radius, td;
+            int budget=0;
+            bool futureFirst=false;
+            bool constrained=false;
+
+            // Only A* writes this reference. MPC owns its output separately.
+            struct Reference {
+                Eigen::MatrixXd path;
+                int cursor=0;
+            };
+            enum class SeedSource { Reused, Searched, Retained, Empty };
+            SeedSource initialize(Reference& ref, int consumed, const Eigen::VectorXd& start,
+                                  const Eigen::Matrix2Xd& targets, Eigen::MatrixXd& seed,
+                                  int& goal, int& steps);
+
+            // Rebuild the remaining controls from the measured rear axle.
+            bool reuse(const Eigen::MatrixXd& previous, int consumed,
+                       const Eigen::VectorXd& start, const Eigen::Matrix2Xd& targets,
+                       Eigen::MatrixXd& seed, bool* safe=nullptr) const;
+
+            // Pad missing optimizer variables only. Keep the measured state
+            // in column zero or the valid control prefix, including in reverse.
+            static void zeroPad(Eigen::MatrixXd& seed, int horizon)
+            {
+                const int count = seed.cols();
+                if(count > horizon) return;
+                seed.conservativeResize(Eigen::NoChange, horizon + 1);
+                for(int j=count; j<=horizon; ++j) {
+                    seed.col(j).head<3>() = seed.col(count-1).head<3>();
+                    seed.col(j).tail<2>().setZero();
+                }
+            }
+
+            // Constant-input extension retained for R22/R23 offline replay.
+            void complete(Eigen::MatrixXd& seed, const Eigen::Matrix2Xd& targets) const;
         
         private:
+            int remaining=0;
+            std::vector<unsigned char> seen;
+            int reserve=0;
+            double arrivalLimit=0.;
+            std::vector<int> touched;
+            bool observes(int index, const Eigen::Vector2d& q, double horizon) const;
+            Eigen::MatrixXd pathTo(int index) const;
+            void init(int i) {
+                if(!budget || seen[i]) return;
+                seen[i]=1; touched.push_back(i);
+                g[i]=std::numeric_limits<double>::infinity();
+                closed[i]=false;
+            }
             double* g;
             int* parent;
             bool* closed;
@@ -34,7 +81,7 @@ namespace ia
             
             Eigen::MatrixXd track(const Eigen::Matrix2Xd& targets,
                                   Eigen::VectorXd tracker,
-                                  const double timeout);
+                                  const double timeout, int* matchedStep=nullptr);
 
             Eigen::MatrixXd navigate(const Eigen::Vector3d& target,
                                      Eigen::VectorXd tracker,

@@ -5,6 +5,7 @@
 #include "tracking/car.hpp"
 #include "tracking/map.hpp"
 #include "tracking/visibility.hpp"
+#include "tracking/paper.hpp"
 
 namespace ia
 {
@@ -30,6 +31,8 @@ namespace ia
             /* Robot model */
             Car robot;
             CornerPreview corner;
+            bool paper = false;
+            PaperObjective objective;
 
             /* Hyperparameters */
             const int n, kappa;

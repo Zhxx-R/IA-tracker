@@ -4,6 +4,8 @@
 #include <ros/ros.h>
 #include <tf2/utils.h>
 #include <algorithm>
+#include <fstream>
+#include <iomanip>
 
 #include "nav_msgs/Path.h"
 #include "geometry_msgs/Twist.h"
@@ -15,6 +17,7 @@
 #include "tracking/mpc.hpp"
 #include "tracking/astar.hpp"
 #include "tracking/rollout.hpp"
+#include "tracking/stop_check.hpp"
 
 struct Signal
 {
@@ -96,7 +99,21 @@ int main(int argc, char* argv[])
         ROS_FATAL("Invalid corner_mode '%s', expected A, B, C, D or E", corner_mode.c_str());
         return 1;
     }
+    std::string exp_tail, exp_stats;
+    bool bound = false, strong = false;
+    nh.param<std::string>("exp_tail", exp_tail, "clamp");
+    nh.param<std::string>("exp_stats", exp_stats, "");
+    nh.param("exp_bound", bound, false);
+    nh.param("exp_strong", strong, false);
+    std::ofstream stats;
+    if(!exp_stats.empty()) {
+        stats.open(exp_stats);
+        if(!stats) return 2;
+        stats << std::setprecision(12)
+              << "stamp,n,duration,reuse,init_ms,solve_ms,total_ms,iters,age_ms,pred_x,pred_y,map_ms,goal_step,seed_steps\n";
+    }
     ia::RolloutMPC rollout;
+    rollout.step = params.dt;
     if(corner_mode == "E")
     {
         nh.param("rollout/steps", params.n, 8);
@@ -114,6 +131,34 @@ int main(int argc, char* argv[])
         }
     }
     ia::ModelPredictiveControl mpc(&map, model, params);
+    mpc.paper = strong;
+    nh.param("paper/swept_body",mpc.objective.sweptBody,false);
+    nh.param("paper/soft_controls",mpc.objective.softControls,false);
+    nh.param("paper/cumulative_sight",mpc.objective.cumulativeSight,false);
+    nh.param("paper/sight_tangent",mpc.objective.useTangent,false);
+    nh.param("exp_known", map.separateSight, false);
+    nh.param("exp_float", mpc.objective.legacyFloat, false);
+    bool checkFootprint=false;
+    nh.param("paper/check_braking",checkFootprint,true);
+    checkFootprint=checkFootprint && strong && bound && mpc.objective.sweptBody;
+    bool terminalRange=false;
+    nh.param("paper/terminal_range",terminalRange,false);
+    double sensorRange=0., commandSlack=0.;
+    nh.param("paper/sensor_range",sensorRange,0.);
+    nh.param("paper/command_slack",commandSlack,0.);
+    // Cover the observation range, the longest Hybrid A* search and a body length.
+    const double localRadius=(strong && mpc.objective.sweptBody && sensorRange>0.)
+        ? sensorRange+2*mpc.n*mpc.dt*model.vel+model.length : 0.;
+    bool stopCheck=false;
+    nh.param("exp_stop",stopCheck,false);
+    std::ofstream stops;
+    if((stopCheck || checkFootprint) && !exp_stats.empty()) {
+        stops.open(exp_stats+".brake");
+        stops << "trigger,ms,requested,applied,steer,detected" << std::endl;
+    }
+    bool multi=false;
+    nh.param("exp_multi",multi,false);
+    double mapMs = 0;
     mpc.corner.reserve = corner_mode == "B" || corner_mode == "D";
     mpc.corner.view = corner_mode == "C" || corner_mode == "D";
     nh.getParam("corner/space_weight", mpc.corner.wSpace);
@@ -143,7 +188,10 @@ int main(int argc, char* argv[])
     nh.getParam("astar/epsilon", config.epsilon);
     nh.getParam("astar/samples", config.samples);
     ia::HybridAStar planner(&map, model, config);
+    nh.param("astar/future_first", planner.futureFirst, false);
 
+    if(strong) planner.budget = 500;
+    planner.constrained=strong && !multi && mpc.objective.sweptBody;
     /* Intialize trajectory */
     Eigen::MatrixXd trajectory(
         robot.state().size() + ctrl.size(), params.n + 1
@@ -178,19 +226,20 @@ int main(int argc, char* argv[])
 
     /* Map subscriber */
     ros::Subscriber mapping = nh.subscribe<nav_msgs::OccupancyGrid>("/map", 1, [
-        &map, &signal, &node
+        &map, &signal, &node, &mapMs, &robot, localRadius
     ](nav_msgs::OccupancyGrid::ConstPtr msg)
     {
+        const auto mapStart = ros::WallTime::now();
         /* Update map */
-        map.update(
-            msg->data.data(),
-            msg->info.width,
-            msg->info.height,
-            msg->info.resolution,
-            msg->info.origin.position.x,
-            msg->info.origin.position.y
-        );
+        const auto& grid=msg->info;
+        const auto& origin=grid.origin.position;
+        if(localRadius>0. && signal.localization)
+            map.updateLocal(msg->data.data(),grid.width,grid.height,grid.resolution,
+                            origin.x,origin.y,{robot.x(),robot.y()},localRadius);
+        else
+            map.update(msg->data.data(),grid.width,grid.height,grid.resolution,origin.x,origin.y);
 
+        mapMs=(ros::WallTime::now()-mapStart).toSec()*1000;
         /* Generate the collusion table */
         if(!signal.mapping)
         {
@@ -199,15 +248,17 @@ int main(int argc, char* argv[])
         }
     });
 
+    ia::HybridAStar::Reference reference;
     /* Target subscriber */
     ros::Subscriber subscriber = nh.subscribe<nav_msgs::Path>("/bezier", 1, [
-        &signal, &bezier, &node, &mpc, &planner, &robot, &ctrl, &trajectory, &map,
-        &visualization, &initializer, &rollout, corner_mode
+        &signal, &bezier, &node, &mpc, &planner, &reference, &robot, &ctrl, &trajectory, &map,
+        &visualization, &initializer, &rollout, corner_mode, &stats, exp_tail, strong, &mapMs, multi, terminalRange
     ](nav_msgs::Path::ConstPtr msg)
     {
         if(signal.mapping && signal.localization &&
            msg->poses.size() >= 3 && msg->header.stamp.nsec)
         {
+            const auto started = ros::WallTime::now();
             /* Initialize the Bezier curve */
             bezier.reset(msg->poses.size() - 1, msg->header.stamp.nsec * 1e-9);
             for(int c = 0; c <= bezier.order(); c++)
@@ -241,7 +292,12 @@ int main(int argc, char* argv[])
             }
 
             for(int t = 0; t <= mpc.n; t++)
-                target.col(t) = bezier.pos(t * mpc.dt);
+            {
+                const double at = t * mpc.dt;
+                target.col(t) = bezier.pos(at);
+                if(exp_tail == "tangent" && at > bezier.duration())
+                    target.col(t) += (at-bezier.duration())*bezier.derivative(bezier.duration());
+            }
 
             /* Initialize the initial state */
             Eigen::VectorXd tracker(robot.state().size() + ctrl.size());
@@ -251,7 +307,17 @@ int main(int argc, char* argv[])
             /* Reuse the current trajectory when its terminal state is still valid. */
             const ros::WallTime init_start = ros::WallTime::now();
             bool reuse = false;
-            if(signal.lost >= 0 && signal.lost + 1 < trajectory.cols())
+            Eigen::MatrixXd initial;
+            int goalStep = -1;
+            int seedSteps = mpc.n - signal.lost;
+            if(planner.constrained) {
+                // signal.lost counts actual controller ticks since the last prediction.
+                const auto source=planner.initialize(reference,signal.detection ? signal.lost : -1,
+                                                     tracker,target,initial,goalStep,seedSteps);
+                reuse=source==ia::HybridAStar::SeedSource::Reused ||
+                      source==ia::HybridAStar::SeedSource::Retained;
+            }
+            else if(signal.lost >= 0 && signal.lost + 1 < trajectory.cols())
             {
                 const Eigen::Vector3d terminal = trajectory.topRightCorner(3, 1);
                 const Eigen::Vector2d prediction = target.col(target.cols() - 1);
@@ -267,8 +333,7 @@ int main(int argc, char* argv[])
                         map.visible(terminal.head(2), prediction);
             }
 
-            Eigen::MatrixXd initial;
-            if(reuse)
+            if(reuse && !planner.constrained)
             {
                 const int cols = trajectory.cols() - signal.lost;
                 initial.resize(trajectory.rows(), cols);
@@ -276,13 +341,18 @@ int main(int argc, char* argv[])
                 if(cols > 1)
                     initial.rightCols(cols - 1) = trajectory.rightCols(cols - 1);
             }
-            else
+            else if(!planner.constrained)
             {
                 ROS_DEBUG(
                     "[%s] Start path planning, max duration: %.1fs.", 
                     node, mpc.n * mpc.dt
                 );
-                initial = planner.track(target, tracker, 2 * mpc.n * mpc.dt);
+                const double horizon = mpc.n * mpc.dt;
+                initial = planner.track(target, tracker, 2*horizon, &goalStep);
+                seedSteps = initial.cols()-1;
+                // Failed searches return one column. Keep the actual command
+                // in column zero, including after an unsuccessful expansion.
+                if(strong) initial.col(0)=tracker;
             }
 
             const double init_ms = (ros::WallTime::now() - init_start).toSec()*1000.;
@@ -304,12 +374,45 @@ int main(int argc, char* argv[])
                 mpc.corner.reset();
             const bool active = mpc.corner.update(map, robot, target, mpc.dt);
             const ros::WallTime solve_start = ros::WallTime::now();
+            const bool swept=strong && mpc.objective.sweptBody;
+            if(swept) mpc.objective.footprint.prepare(map,robot.state().head<2>(),mpc.objective.bodyClearance);
+            if(strong && mpc.objective.useTangent)
+                mpc.objective.tangent.prepare(map,{robot.x(),robot.y()},target,
+                                              mpc.objective.sightClearance);
             mpc.set(initial, target.rightCols(mpc.n));
             ROS_DEBUG("[%s] Start model predictive control.", node);
             
             /* Model predictive control */
             trajectory = mpc.ctrl();
+            if(multi && strong) {
+                // A second full L-BFGS solve from a constant-speed, straight
+                // warm start tests whether the first solve was locally stuck.
+                const auto score=[&](const Eigen::MatrixXd& path) {
+                    return mpc.costs.sum()+(terminalRange
+                        ? ia::PaperObjective::terminalRangeCost(robot,path,target,mpc.td) : 0.);
+                };
+                const double first=score(trajectory);
+                Eigen::MatrixXd neutral=tracker.replicate(1,mpc.n+1);
+                neutral.bottomRightCorner(1,mpc.n).setZero();
+                mpc.set(neutral,target.rightCols(mpc.n));
+                Eigen::MatrixXd other=mpc.ctrl();
+                bool prefer=score(other)<first;
+                if(swept) {
+                    const bool safeA=ia::Footprint::clear(map,robot,trajectory,mpc.dt);
+                    const bool safeB=ia::Footprint::clear(map,robot,other,mpc.dt);
+                    if(safeA!=safeB) prefer=safeB;
+                }
+                if(other.allFinite() && prefer) trajectory=other;
+            }
             const double mpc_ms = (ros::WallTime::now()-solve_start).toSec()*1000.;
+            if(stats.is_open()) {
+                const auto stamp = msg->poses.front().header.stamp;
+                stats << stamp.toSec() << ',' << mpc.n << ',' << bezier.duration() << ',' << reuse
+                      << ',' << init_ms << ',' << mpc_ms << ',' << (ros::WallTime::now()-started).toSec()*1000
+                      << ',' << mpc.iters << ',' << (ros::Time::now()-stamp).toSec()*1000
+                      << ',' << target(0,mpc.n) << ',' << target(1,mpc.n) << ',' << mapMs
+                      << ',' << goalStep << ',' << seedSteps << std::endl;
+            }
             const double preview_ms = (solve_start-preview_start).toSec()*1000.;
             ROS_INFO_THROTTLE(0.5, "[corner] mode=%s active=%d committed=%d "
                               "reserve_m=%.3f reuse=%d init_ms=%.3f preview_ms=%.3f mpc_ms=%.3f",
@@ -332,7 +435,7 @@ int main(int argc, char* argv[])
     /* Create controller */
     ros::Timer controller = nh.createTimer(ros::Duration(params.dt), [
         &signal, &mpc, &bezier, &robot, &ctrl, &planner, 
-        &trajectory, &command, &visualization, &visualizer, &node, &rollout, corner_mode
+        &trajectory, &command, &visualization, &visualizer, &node, &rollout, corner_mode, bound, stopCheck, checkFootprint, commandSlack, &map, &stops
     ](ros::TimerEvent event)
     {
         if(signal.lost == mpc.n && signal.detection)
@@ -361,7 +464,18 @@ int main(int argc, char* argv[])
             /* Publish control command */
             geometry_msgs::Twist twist;
             const Eigen::Vector2d next = trajectory.col(++signal.lost).tail(2);
-            ctrl = corner_mode == "E" ? rollout.project(robot, ctrl, next) : next;
+            Eigen::Vector2d out=(bound || corner_mode=="E") ? rollout.project(robot,ctrl,next) : next;
+            if(bound && (stopCheck || checkFootprint)) {
+                const auto start=ros::WallTime::now();
+                const double requested=out.x();
+                const bool brake=checkFootprint
+                    ? !ia::Footprint::stoppingClear(map,robot,out,mpc.dt,commandSlack)
+                    : !ia::stoppingClear(map,robot,out,mpc.dt);
+                if(brake) out=rollout.project(robot,ctrl,Eigen::Vector2d(0.,ctrl.y()));
+                if(stops.is_open()) stops << brake << ',' << (ros::WallTime::now()-start).toSec()*1e3
+                    << ',' << requested << ',' << out.x() << ',' << out.y() << ',' << signal.detection << std::endl;
+            }
+            ctrl=out;
             twist.angular.z = ctrl.y();
             twist.linear.x = ctrl.x();
             command.publish(twist);
@@ -389,10 +503,14 @@ int main(int argc, char* argv[])
         }
         else
         {
-            ctrl.setZero();
+            if(bound) ctrl = rollout.project(robot,ctrl,Eigen::Vector2d(0.,(stopCheck||checkFootprint)?ctrl.y():0.));
+            else ctrl.setZero();
             signal.detection = false;
             ROS_INFO("[%s] Target lost.", node);
-            command.publish(geometry_msgs::Twist());
+            geometry_msgs::Twist stop;
+            stop.linear.x = ctrl.x();
+            stop.angular.z = ctrl.y();
+            command.publish(stop);
         }
     });
 
