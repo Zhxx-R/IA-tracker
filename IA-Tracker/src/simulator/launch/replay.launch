@@ -7,6 +7,27 @@
         <arg name="real_world" value="false" />
         <arg name="corner_mode" value="$(arg mode)" />
     </include>
+    <arg name="knots" default="6" />
+    <arg name="tau" default="0.5" />
+    <arg name="tail" default="clamp" />
+    <arg name="bound" default="false" />
+    <arg name="strong" default="false" />
+    <arg name="known" default="false" />
+    <arg name="legacy" default="false" />
+    <param name="/planning/exp_known" type="bool" value="$(arg known)" />
+    <param name="/planning/exp_float" type="bool" value="$(arg legacy)" />
+    <arg name="multi" default="false" />
+    <param name="/planning/exp_multi" type="bool" value="$(arg multi)" />
+    <arg name="stop" default="false" />
+    <param name="/planning/exp_stop" type="bool" value="$(arg stop)" />
+    <arg name="stats" default="" />
+    <arg name="detector" default="117.5" />
+    <param name="/planning/mpc/n" type="int" value="$(arg knots)" />
+    <param name="/prediction/tau" type="double" value="$(arg tau)" />
+    <param name="/planning/exp_tail" type="str" value="$(arg tail)" />
+    <param name="/planning/exp_bound" type="bool" value="$(arg bound)" />
+    <param name="/planning/exp_strong" type="bool" value="$(arg strong)" />
+    <param name="/planning/exp_stats" type="str" value="$(arg stats)" />
     <arg name="braking" default="true" />
     <param name="/planning/rollout/braking" type="bool" value="$(arg braking)" />
     <arg name="angle" default="100" />
@@ -17,6 +38,7 @@
     <param name="/planning/rollout/range" type="double" value="$(arg range)" />
     <rosparam command="load" ns="simulator" file="$(find simulator)/configs/simulator.yaml" />
     <node name="simulator" pkg="simulator" type="simulator" output="screen" required="true">
+        <param name="perception/alpha" type="double" value="$(arg detector)" />
         <param name="map/seed" type="int" value="$(arg seed)" />
         <param name="target/radius" value="0.25" />
         <param name="tracker/width" value="0.4" />

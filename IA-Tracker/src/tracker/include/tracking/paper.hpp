@@ -21,6 +21,17 @@ class PaperObjective {
 public:
     bool legacyFloat=false;
     bool terminalClearance=false;
+    bool feasibleControls=false;
+    // C1 saturation. The central region is exactly linear. A quadratic
+    // transition rounds the two corners without exceeding either bound.
+    static double saturate(double x, double bound, double width, double& derivative) {
+        const double d=bound-std::abs(x);
+        if(d>=width) {derivative=1.; return x;}
+        if(d<=-width) {derivative=0.; return std::copysign(bound,x);}
+        derivative=(d+width)/(2.*width);
+        return std::copysign(bound-width*derivative*derivative,x);
+    }
+
     bool sweptBody=false, softControls=false, cumulativeSight=false;
     Footprint footprint;
     SightTangent tangent;
@@ -66,6 +77,16 @@ public:
             s.sweptInput.setZero();
             for(int k=0;k<2;++k) {
                 const double prev=cmd(k,j), rate=car.limit[k+2]*dt;
+                if(feasibleControls && softControls) {
+                    const double width=.01*std::min(rate,car.limit[k]);
+                    double mag,inc;
+                    const double goal=saturate(u[k],car.limit[k],width,mag);
+                    const double delta=saturate(goal-prev,rate,width,inc);
+                    cmd(k,j+1)=prev+delta;
+                    s.slope[k]=mag*inc;
+                    s.carry[k]=1.-inc;
+                    continue;
+                }
                 if(softControls) {
                     cmd(k,j+1)=u[k];
                     s.carry[k]=0.; s.slope[k]=1.;
@@ -230,7 +251,7 @@ public:
             adj+=s.g;
             V g=carry+s.B.transpose()*adj+2*(smooth-s.residual)+s.sweptInput;
             V prev=-2*smooth;
-            if(softControls) for(int k=0;k<2;++k) {
+            if(softControls && !feasibleControls) for(int k=0;k<2;++k) {
                 const double u=cmd(k,j+1), rate=car.limit[k+2]*dt;
                 const double mag=u-std::max(-car.limit[k],std::min(car.limit[k],u));
                 const double diff=du[k]-std::max(-rate,std::min(rate,du[k]));

@@ -137,6 +137,7 @@ int main(int argc, char* argv[])
     if(mpc.objective.terminalClearance)
         mpc.objective.footprint.configure(robot,2*mpc.n*mpc.dt);
     nh.param("paper/soft_controls",mpc.objective.softControls,false);
+    nh.param("paper/feasible_controls",mpc.objective.feasibleControls,false);
     nh.param("paper/cumulative_sight",mpc.objective.cumulativeSight,false);
     nh.param("paper/sight_tangent",mpc.objective.useTangent,false);
     nh.param("exp_known", map.separateSight, false);

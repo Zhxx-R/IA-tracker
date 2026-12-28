@@ -1,0 +1,131 @@
+mapping:
+  mapping:
+    probabilities:
+      free: 0.3
+      occupied: 0.9
+    resolution: 0.05
+    target:
+      radius: 0.4
+  world: world
+planning:
+  astar:
+    angles: 32
+    epsilon: 1.0
+    future_first: true
+    samples: 3
+  baseline:
+    mean: false
+    third: false
+  car:
+    acc: 3.0
+    fov: 90.0
+    length: 1.0
+    omega: 45.0
+    psi: 33.0
+    vel: 1.5
+    wheelbase: 0.65
+    width: 0.8
+  corner:
+    center_scale: 0.12
+    edge_weight: 750.0
+    sight_margin: 0.48
+    sight_weight: 500.0
+    space_weight: 60.0
+    sweep_weight: 450.0
+  exp_bound: true
+  exp_known: true
+  exp_multi: false
+  exp_stats: /tmp/ia-r48.g0w8oxQQ/P2/B7/G3-tail/H/future_first/gz_2029_sum_2/planning.csv
+  exp_stop: false
+  exp_strong: true
+  exp_tail: clamp
+  lbfgs:
+    armijo: 0.0001
+    delta: 1.0e-06
+    eps: 1.0e-06
+    epsilon: 1.0e-05
+    iters: 100
+    memory: 8
+    past: 3
+    steps: 1.0e+20
+    wolfe: 0.9
+  mpc:
+    dt: 0.2
+    kappa: 4
+    lambda:
+      angle: 500.0
+      distance: 50.0
+      occlusion: 10.0
+      penalty: 1000000.0
+      smoothness: 0.3
+    n: 6
+    td: 2.5
+  paper:
+    check_braking: true
+    command_slack: 0.1
+    cumulative_sight: true
+    r42_b7: true
+    sensor_range: 5.0
+    sight_tangent: false
+    soft_controls: true
+    swept_body: true
+    terminal_clearance: true
+    terminal_range: false
+  rollout:
+    angle: 100.0
+    braking: true
+    range: 18.0
+    reserve: 50.0
+    steps: 8
+  world: world
+prediction:
+  hz: 10.0
+  m: 2
+  r48: P2
+  tau: 0.6
+simulator:
+  map:
+    height: 1.0
+    hz: 20.0
+    name: world
+    obstacles: 16
+    resolution: 0.05
+    seed: 2029
+    size: 30.0
+  perception:
+    alpha: 117.5
+    distance: 5.0
+    fps: 10.0
+    rays: 720
+  planner:
+    dt: 0.1
+    lambda: 10000.0
+    lbfgs:
+      armijo: 0.0001
+      delta: 1.0e-06
+      eps: 1.0e-06
+      epsilon: 1.0e-05
+      iterations: 64
+      memory: 8
+      past: 3
+      steps: 1.0e+20
+      wolfe: 0.9
+  replay_file: /tmp/ia-r48.g0w8oxQQ/P2/B7/G3-tail/H/future_first/gz_2029_sum_2/target.txt
+  target:
+    max_acc: 2.0
+    max_vel: 1.0
+    name: target
+    radius: 0.25
+    x: 2.5
+    y: 0.0
+    yaw: 0.0
+  trace_file: /tmp/ia-r48.g0w8oxQQ/P2/B7/G3-tail/H/future_first/gz_2029_sum_2/trace.csv
+  tracker:
+    length: 1.0
+    name: tracker
+    wheelbase: 0.65
+    width: 0.4
+    x: 0.0
+    y: 0.0
+    yaw: 0.0
+use_sim_time: true

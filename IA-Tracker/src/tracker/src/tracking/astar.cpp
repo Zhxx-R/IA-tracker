@@ -16,7 +16,7 @@ namespace ia
         size(0), angles(config.angles), 
         dv(model.vel / config.samples),
         da(deg2rad * model.psi / config.samples),
-        dt(config.dt), epsilon(config.epsilon * config.epsilon),
+        dt(config.dt), epsilon(config.epsilon),
         radius(std::tan(deg2rad * model.psi) / model.wheelbase), td(config.td) 
     {}
 
@@ -42,6 +42,31 @@ namespace ia
         }
     }
 
+    void HybridAStar::zeroPad(Eigen::MatrixXd& seed, int horizon) const
+    {
+        const int count=seed.cols();
+        if(count>horizon) return;
+        Car tail=car;
+        tail.set(seed.col(count-1).head<3>());
+        const int sub=std::max(1,int(std::round(dt/.05)));
+        seed.conservativeResize(Eigen::NoChange,horizon+1);
+        for(int j=count;j<=horizon;++j) {
+            const auto u=bounded(tail,dt,seed.col(j-1).tail<2>(),Eigen::Vector2d::Zero());
+            for(int i=0;i<sub;++i) tail.set(tail.step(dt/sub,u));
+            seed.col(j)<<tail.state(),u;
+        }
+    }
+
+    bool HybridAStar::inView(const Car& from, const Eigen::Vector2d& q) const
+    {
+        // Keep the rear-axle search tolerances. Cast the ray from the camera.
+        const Eigen::Vector2d rear=from.state().head<2>(), d=q-rear;
+        const Eigen::Vector2d eye=constrained ? Eigen::Vector2d(from.x(),from.y()) : rear;
+        return std::abs(d.norm()-td)<epsilon &&
+               std::abs(angle(from.yaw()-std::atan2(d.y(),d.x())))<car.fov/2 &&
+               map->visible(eye,q);
+    }
+
     bool HybridAStar::reuse(const Eigen::MatrixXd& previous, int consumed,
                             const Eigen::VectorXd& start, const Eigen::Matrix2Xd& targets,
                             Eigen::MatrixXd& seed, bool* safe) const
@@ -63,12 +88,7 @@ namespace ia
         if(!zeroTail(*map,tail,seed.col(count-1).tail<2>(),targets.cols()-count,dt)) return false;
         if(safe) *safe=true;
         zeroPad(seed,targets.cols()-1);
-        const Eigen::Vector2d q=targets.rightCols<1>();
-        const Eigen::Vector2d d=q-from.state().head<2>();
-        // As in the search, test the actual reference endpoint, not padding.
-        return std::abs(d.norm()-td)<epsilon &&
-               std::abs(angle(from.yaw()-std::atan2(d.y(),d.x())))<car.fov/2 &&
-               map->visible(from.state().head<2>(),q);
+        return inView(from,targets.rightCols<1>());
     }
 
     HybridAStar::SeedSource HybridAStar::initialize(
@@ -119,13 +139,10 @@ namespace ia
     bool HybridAStar::observes(int index, const Eigen::Vector2d& q, double horizon) const
     {
         const auto z=states.col(index);
-        const Eigen::Vector2d d=q-z.head<2>();
-        if(std::abs(d.norm()-td)>=epsilon ||
-           std::abs(angle(z.z()-std::atan2(d.y(),d.x())))>=car.fov/2 ||
-           !map->visible(z.head<2>(),q)) return false;
-        if(!constrained) return true;
         Car tail=car;
         tail.set(z.head<3>());
+        if(!inView(tail,q)) return false;
+        if(!constrained) return true;
         return zeroTail(*map,tail,z.tail<2>(),std::lround((horizon-times[index])/dt),dt);
     }
 

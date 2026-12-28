@@ -9,6 +9,23 @@ namespace
 {
 using Vec = Eigen::Vector2d;
 
+TEST(PaperControl, SearchDistanceToleranceUsesMetres)
+{
+    ia::Map map;
+    std::vector<int8_t> grid(100*100,0);
+    map.update(grid.data(),100,100,.1,-5.,-5.);
+    ia::HybridAStar planner(&map,{.8,1.,.65,90.,1.5,3.,33.,45.},{32,3,.2,.5,2.5});
+    planner.budget=1;  // Test the root only.
+    const Eigen::VectorXd car=Eigen::VectorXd::Zero(5);
+    Eigen::Matrix2Xd target(2,1);
+    int step=-1;
+    for(double error : {.4,.6}) {
+        target << 2.5+error,0.;
+        planner.track(target,car,0.,&step);
+        EXPECT_EQ(step,error<.5 ? 0 : -1);
+    }
+}
+
 TEST(PaperControl, SearchOrderKeepsCarStartAndDistinguishesFailure)
 {
     ia::Map map;
@@ -83,8 +100,8 @@ TEST(PaperControl, ShiftSeedFromMeasuredPoseAndRejectBlockedReplay)
     target.colwise()=Vec(3.72,0.);
     ASSERT_TRUE(planner.reuse(old,1,car,target,seed));
     EXPECT_NEAR(seed(3,1),.6,1.e-10);
-    EXPECT_NEAR(seed(3,6),0.,1.e-10);
-    EXPECT_NEAR(seed(0,6),1.02,1.e-10);
+    EXPECT_NEAR(seed(3,6),.4,1.e-10);
+    EXPECT_NEAR(seed(0,6),1.10,1.e-10);
     EXPECT_FALSE(planner.reuse(old,6,car,target,seed));
     target(0,6)=5.;
     EXPECT_FALSE(planner.reuse(old,1,car,target,seed));
@@ -109,23 +126,56 @@ TEST(PaperControl, TwoConsumedCommandsDoNotReenterReverseWarmStart)
     ASSERT_TRUE(planner.reuse(old,2,car,target,seed));
     EXPECT_TRUE(seed.col(0).isApprox(car));
     EXPECT_TRUE(seed.block(3,1,2,4).isApprox(old.block(3,3,2,4)));
-    EXPECT_TRUE(seed.bottomRightCorner(2,2).isZero());
+    EXPECT_NEAR(seed(3,5),-.2,1.e-10);
+    EXPECT_TRUE(seed.col(6).tail<2>().isZero());
 }
 
-TEST(PaperControl, ZeroPaddingKeepsStartPrefixAndFullHorizon)
+TEST(PaperControl, BrakingTailPreservesPrefixAndIntegratesBothDirections)
 {
-    Eigen::MatrixXd path(5,7);
-    for(int j=0; j<=6; ++j)
-        path.col(j) << 1.-.1*j, 2., .01*j, -.5, -.1;
-    for(int steps=0; steps<=6; ++steps) {
-        Eigen::MatrixXd seed=path.leftCols(steps+1);
-        ia::HybridAStar::zeroPad(seed,6);
+    ia::Map map;
+    const ia::Model model{.8,1.,.65,90.,1.5,3.,33.,45.};
+    ia::HybridAStar planner(&map,model,{32,3,.2,1.,2.5});
+    for(double sign : {-1.,1.}) for(int steps=0;steps<=6;++steps) {
+        Eigen::MatrixXd seed(5,steps+1);
+        for(int j=0;j<=steps;++j) seed.col(j)<<.1*j,2.,.01*j,sign*1.5,-sign*33*deg2rad;
+        const Eigen::MatrixXd prefix=seed;
+        planner.zeroPad(seed,6);
         ASSERT_EQ(seed.cols(),7);
-        EXPECT_TRUE(seed.leftCols(steps+1).isApprox(path.leftCols(steps+1)));
-        for(int j=steps+1; j<=6; ++j) {
-            EXPECT_TRUE(seed.col(j).head<3>().isApprox(path.col(steps).head<3>()));
-            EXPECT_TRUE(seed.col(j).tail<2>().isZero());
+        EXPECT_TRUE(seed.leftCols(steps+1).isApprox(prefix));
+        ia::Car car(model);
+        car.set(prefix.col(steps).head<3>());
+        for(int j=steps+1;j<=6;++j) {
+            const int k=j-steps;
+            const Vec u(sign*std::max(0.,1.5-.6*k),-sign*std::max(0.,33.-9*k)*deg2rad);
+            EXPECT_NEAR((seed.col(j).tail<2>()-u).norm(),0.,1.e-10);
+            for(int i=0;i<4;++i) car.set(car.step(.05,u));
+            EXPECT_TRUE(seed.col(j).head<3>().isApprox(car.state(),1.e-10));
         }
+    }
+}
+
+TEST(PaperControl, SearchAndReuseCastTheSameCameraRay)
+{
+    ia::Map map;
+    ia::HybridAStar planner(&map,{.8,1.,.65,90.,1.5,3.,33.,45.},{32,3,.2,1.,2.5});
+    planner.constrained=true;
+    planner.budget=1;
+    const Eigen::VectorXd root=Eigen::VectorXd::Zero(5);
+    Eigen::MatrixXd old=Eigen::MatrixXd::Zero(5,2), seed;
+    Eigen::Matrix2Xd target(2,2);
+    const Vec q(2.5,.95);
+    target.colwise()=q;
+    for(int row : {108,106}) {
+        std::vector<int8_t> grid(200*200,0);
+        grid[200*row+120]=100;
+        map.update(grid.data(),200,200,.05,-5.,-5.);
+        const bool clear=row==108;
+        ASSERT_EQ(map.visible(Vec::Zero(),q),!clear);
+        ASSERT_EQ(map.visible(Vec(.325,0.),q),clear);
+        int goal;
+        planner.track(target,root,.2,&goal);
+        EXPECT_EQ(goal,clear ? 0 : -1);
+        EXPECT_EQ(planner.reuse(old,0,root,target,seed),clear);
     }
 }
 
@@ -412,6 +462,42 @@ TEST(PaperControl, TerminalClearanceGradientInForwardAndReverse)
             const double minus=value(x-h,tmp);
             EXPECT_NEAR(g[k],(plus-minus)/2.e-6,1.e-5);
         }
+    }
+}
+
+TEST(PaperControl, FeasibleControlsPropagateSlewAndGradient)
+{
+    ia::Car car({.8,1.,.65,90.,1.5,3.,33.,45.});
+    ia::Map map;
+    std::vector<int8_t> grid(200*200,0);
+    map.update(grid.data(),200,200,.05,-5.,-5.);
+    ia::PaperObjective obj;
+    obj.terminalClearance=obj.softControls=obj.feasibleControls=true;
+    obj.sweptBody=obj.cumulativeSight=true;
+    obj.footprint.configure(car,2.4);
+    obj.footprint.prepare(map,Vec::Zero(),.2);
+    Eigen::Matrix2Xd q(2,6);
+    for(int i=0;i<6;++i) q.col(i)=Vec(2.5-.1*i,.25);
+    Eigen::VectorXd x(12),g(12),tmp(12);
+    x << .45,-.3,-.95,-1.56,-1.55,-1.5,-.46,-.29,-.26,-.42,-.59,-.58;
+    auto value=[&](const Eigen::VectorXd& u,Eigen::VectorXd& grad) {
+        Eigen::Matrix3Xd poses=Eigen::Matrix3Xd::Zero(3,7);
+        Eigen::Matrix2Xd cmd=Eigen::Matrix2Xd::Zero(2,7);
+        cmd.col(0)=Vec(1.338,-.29);
+        double cost=obj.evaluate(map,car,q,.2,2.5,u,grad,poses,cmd);
+        EXPECT_NEAR(cmd(0,2),.138,1.e-9);
+        for(int j=1;j<=6;++j) for(int k=0;k<2;++k) {
+            EXPECT_LE(std::abs(cmd(k,j)),car.limit[k]+1.e-12);
+            EXPECT_LE(std::abs(cmd(k,j)-cmd(k,j-1)),.2*car.limit[k+2]+1.e-12);
+        }
+        return cost;
+    };
+    value(x,g);
+    for(int k=0;k<x.size();++k) {
+        const Eigen::VectorXd h=1.e-7*Eigen::VectorXd::Unit(12,k);
+        const double plus=value(x+h,tmp);
+        const double minus=value(x-h,tmp);
+        EXPECT_NEAR(g[k],(plus-minus)/2.e-7,1.e-4);
     }
 }
 

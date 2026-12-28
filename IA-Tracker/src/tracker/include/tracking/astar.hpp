@@ -39,18 +39,8 @@ namespace ia
                        const Eigen::VectorXd& start, const Eigen::Matrix2Xd& targets,
                        Eigen::MatrixXd& seed, bool* safe=nullptr) const;
 
-            // Pad missing optimizer variables only. Keep the measured state
-            // in column zero or the valid control prefix, including in reverse.
-            static void zeroPad(Eigen::MatrixXd& seed, int horizon)
-            {
-                const int count = seed.cols();
-                if(count > horizon) return;
-                seed.conservativeResize(Eigen::NoChange, horizon + 1);
-                for(int j=count; j<=horizon; ++j) {
-                    seed.col(j).head<3>() = seed.col(count-1).head<3>();
-                    seed.col(j).tail<2>().setZero();
-                }
-            }
+            // Braking tail for the optimizer only. The A* reference stays short.
+            void zeroPad(Eigen::MatrixXd& seed, int horizon) const;
 
             // Constant-input extension retained for R22/R23 offline replay.
             void complete(Eigen::MatrixXd& seed, const Eigen::Matrix2Xd& targets) const;
@@ -61,6 +51,7 @@ namespace ia
             int reserve=0;
             double arrivalLimit=0.;
             std::vector<int> touched;
+            bool inView(const Car& from, const Eigen::Vector2d& q) const;
             bool observes(int index, const Eigen::Vector2d& q, double horizon) const;
             Eigen::MatrixXd pathTo(int index) const;
             void init(int i) {

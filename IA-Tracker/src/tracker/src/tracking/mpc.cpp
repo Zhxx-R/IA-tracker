@@ -265,14 +265,17 @@ namespace ia
 
         /* Update the control commands */
         if(paper && mode) {
-            // Reintegrate and compare only commands that the car can execute.
+            // Re-evaluate at the accepted iterate. A rejected line-search
+            // trial may still be in cmd. Use exactly the controls propagated
+            // in the objective, then report their physical cost.
             const bool soft=objective.softControls;
             if(soft) {
-                objective.softControls=false;
+                if(!objective.feasibleControls) objective.softControls=false;
                 cost();
                 x.head(n)=cmd.topRightCorner(1,n).transpose();
                 x.tail(n)=cmd.bottomRightCorner(1,n).transpose();
             }
+            objective.softControls=false;
             cost();
             objective.softControls=soft;
         }

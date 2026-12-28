@@ -1,0 +1,37 @@
+Match to original               sum  size
+mode  width            
+batch 600    3732  3732
+      800    2972  3732
+idle  600     170   170
+warm  600     170   170
+             wallUS   cpuUS  probeUS  iters
+mode  width                                
+batch 600    157.74  157.41   102.04   24.0
+      800    156.06  155.77   102.05   24.0
+idle  600    974.43  969.61   601.70   24.0
+warm  600    959.06  957.07   601.27   24.0
+Batch P95 run  width
+1    600      510.591228
+2    800      509.534235
+3    800      502.932700
+4    600      507.950986
+Name: wallUS, dtype: float64
+Paired P95 mode
+idle    3259.357263
+warm    2979.279629
+Name: wallUS, dtype: float64
+cpuUS paired ratio percentiles [0.633 1.008 1.517]
+wallUS paired ratio percentiles [0.635 1.011 1.519]
+probeUS paired ratio percentiles [0.65  1.001 1.641]
+probe vs solve log ratio 0.9872319710259272
+Wall minus CPU time quantiles mode      
+idle  0.50    5.081985
+      0.95    5.984628
+warm  0.50    1.932465
+      0.95    2.732178
+dtype: float64
+Exact frame batch vs idle
+wallUS 154.40105925 974.427443 6.2925220336163665
+cpuUS 154.128 969.6105 6.267140012050029
+probeUS 102.048 601.6990000000001 5.893900490979116
+Ratio corrected by dependent chain time 1.0798178455866583
