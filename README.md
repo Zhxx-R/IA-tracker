@@ -1,19 +1,23 @@
-# IA-Tracker · A0
+# IA-Tracker · Joint
 
-本分支的 [Gazebo 入口](run-r75.sh) 固定使用 **A0**，对应 R75 的 `paper/sight_mode=A0`。A0 与 S71 共用 P2、G3-tail、B7、M3 和单次 L-BFGS。A0 使用原通视项，S71 启用预测修订方向补偿和三次 B 样条距离场。两版按 R75 实测方式共享源码，仅切换运行模式。
+This branch preserves the **P2 + G3-tail + B7 + M3 + joint observation cost** used for the R75 Gazebo comparison. Its parent is the public A0 snapshot at `795580d`. Use the launcher below for this configuration. The legacy catkin workspace still has its original defaults.
 
-## 运行本分支
+## Build and run
 
-需要项目原有的 ROS Noetic、Gazebo Classic 及编译依赖。在仓库根目录执行以下命令，在新目录构建并运行 72002 一场。省略地图编号可运行 72001–72008 各一次。可传入多个地图编号。
+Use the project's ROS Noetic / Gazebo Classic environment with its original Linux x86-64 build dependencies, including GCC, OpenCV, Eigen, Python 3, NumPy and PyYAML. The R75 fixture inherits platform-specific binaries and the prebuilt-map setup from A0.
 
 ```bash
-bash run-r75.sh "$(mktemp -d /tmp/ia-A0.XXXXXXXX)" 72002
+bash run-r75.sh "$(mktemp -d /tmp/ia-joint.XXXXXXXX)" --build-only
+bash run-r75.sh "$(mktemp -d /tmp/ia-joint.XXXXXXXX)" 72002
 ```
 
-每场开始前加载完整预建地图。结果在输出目录的 `runs/A0/B7/G3-tail/H/future_first/` 下，可在各场的 `tracking.log` 核对 `R73 sight=A0 G3-tail=1 B7=1 M3=1`。R73 是节点日志沿用的前缀。
+Use a fresh output directory for each command. Supply one or more seeds from 72001 through 72008, or omit seeds to launch all eight. The launcher builds the common R75 inputs, checks the A0 source snapshot, applies the four frozen tracking files in the new output directory, checks the entire resulting source tree, and builds the Joint node. It leaves the checkout unchanged.
 
-## 版本与结果
+Look under `runs/Joint/B7/G3-tail/H/future_first/`. Verify `R73 sight=Joint G3-tail=1 B7=1 M3=1` in tracking.log. R73 is a historical log prefix. The test uses visibility-gated simulated target observations and target heading. It does not execute the hardware perception network.
 
-- [R75 实际运行源码](research/full_sim/s71-snapshot/current) 和 [R48 公共参数](research/full_sim/s71-snapshot/inputs/r48.yaml)。目录名 s71-snapshot 沿用实验归档名称，包含两种模式。原 catkin 工程的默认启动参数未变。
-- [三组对照复现步骤](research/full_sim/s71-snapshot/README.md) 和 [八张图的结果与适用范围](research/full_sim/r75/RESULTS.md)。单独运行本分支与三组交错运行的主机负载不同。
-- [逐场结果](research/full_sim/s71-snapshot/results/detail.csv) 和 [离线消融](research/full_sim/s71-snapshot/offline/R72.md)。大型 Gazebo 原始日志留在实验机。
+## Code and scope
+
+- [Tracker entry](research/full_sim/joint-v1/current/src/tracking.cpp) selects `setup69(2)`. The [geometry](research/full_sim/joint-v1/current/src/joint.inc) projects time-aligned forecast revisions and integrates the upper envelope of field-of-view and local occlusion residuals. The controller retains six speed/steering pairs and one L-BFGS solve.
+- [Control objective](research/full_sim/joint-v1/current/include/tracking/paper.hpp) and [MPC](research/full_sim/joint-v1/current/src/tracking/mpc.cpp) are the frozen sources. [Source checksums](research/full_sim/joint-v1/current.sha256) include unchanged files staged from the A0 fixture. [Binary hashes](research/full_sim/joint-v1/binaries.sha256) identify the archived build. Absolute source paths embedded in diagnostics and toolchain changes can affect binary hashes.
+- [Native source snapshot](research/full_sim/joint-v1/native) includes the original P2 matrix predictor and offline evaluation code for reference. The native harness requires separate compiled simulation libraries, frontend objects and map inputs from the local archive. Use the Gazebo launcher for execution from this branch.
+- The full historical run logs and internal research documents are excluded. R75 reports inherited from the parent describe earlier baselines.
